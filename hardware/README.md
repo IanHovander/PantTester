@@ -5,13 +5,12 @@ PantTester is two stacked PCBs inside a 3D-printed grip. These files were export
 | | What it does | Files |
 |---|---|---|
 | [**Board 1**](board1) | Main board: ESP32-C3, thumbstick, OLED socket, three PWM outputs on Molex SL connectors, ATO breaker holders and Anderson Powerpole pads (4-layer) | Gerber zip, schematic PDF, EasyEDA Pro project |
-| [**Board 2**](board2) | Power board behind Board 1. It adds a second copper path for the battery current to the three Anderson outputs. It has no components. | Gerber zip, EasyEDA Pro project |
+| [**Board 2**](board2) | Power board behind Board 1. It adds a second copper path for the battery current to the three Anderson outputs. It has no components. | EasyEDA Pro project |
 
 ## Ordering boards
 
-Upload each Gerber zip to your PCB fab as-is (for example JLCPCB). Both boards are 4-layer.
-- **Board 1:** `board1/PantTester_Board1_Gerber.zip`
-- **Board 2:** `board2/PantTester_Board2_Gerber.zip`
+- **Board 1:** upload `board1/PantTester_Board1_Gerber.zip` to your PCB fab as-is (for example JLCPCB).
+- **Board 2:** open `board2/PantTester_Board2.epro2` in EasyEDA Pro, then use **Export → PCB Fabrication File (Gerber)**.
 
 ## Editing
 
