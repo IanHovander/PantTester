@@ -21,4 +21,6 @@ The projects are also on OSHWLab, still waiting for review at the time of writin
 
 Everything else (3D model, case print files, parts links): https://www.team5026.com/PantTester
 
+Questions and build notes: [Chief Delphi thread](https://www.chiefdelphi.com/t/panttester-handheld-motor-spinner-for-prototypes/526622)
+
 License: CC BY-NC-SA 4.0, the same as the rest of this repo.

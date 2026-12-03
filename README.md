@@ -6,6 +6,7 @@ The board is an ESP32-C3 (ESP32-C3-MINI-1U) with a thumbstick, a 128x64 SSD1306 
 
 ## Links
 
+- Chief Delphi thread (questions, build notes): https://www.chiefdelphi.com/t/panttester-handheld-motor-spinner-for-prototypes/526622
 - 3D model you can take apart: https://www.team5026.com/PantTester
 - PCBs (Gerbers, schematic, EasyEDA Pro projects): [`hardware/`](hardware). They're also on OSHWLab once its review finishes: [main board](https://oshwlab.com/ianhovander/prototypetester), [Anderson connector board](https://oshwlab.com/ianhovander/prototypetester_board2)
 - Case print files (Bambu Studio, PETG, 0.4 mm nozzle): [front](https://www.team5026.com/go/pt-case-front), [back](https://www.team5026.com/go/pt-case-back)
