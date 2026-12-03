@@ -3,3 +3,5 @@ build/
 *.bin
 *.elf
 *.map
+release-flash/bin/
+release-flash/flash-log.csv

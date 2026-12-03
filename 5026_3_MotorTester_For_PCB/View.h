@@ -13,8 +13,9 @@ public:
   void begin();
   void step();
 
-  // 7-bit I2C address the OLED answered on at begin() (0x3C / 0x3D),
-  // or 0 if nothing ACKed on SDA/SCL (wiring, power, solder, or bad module).
+  // 7-bit I2C address the OLED answers on (0x3C / 0x3D), or 0 if it isn't
+  // there right now. The OLED is hot-swappable: it's re-checked every 100 ms
+  // (50 ms while missing) and re-initialized automatically when it's plugged back in.
   uint8_t oledAddress() const { return _oledAddr; }
 
   // Boot-time calibration screens (driven by the calibration routine).
@@ -28,6 +29,15 @@ private:
   const UiState &_state;
 
   uint8_t  _oledAddr = 0;
+  int      _sclPin;
+  int      _sdaPin;
+  uint32_t _lastOledCheckMs = 0;
+  uint8_t  _oledMisses = 0;
+  uint8_t  _oledHits = 0;
+
+  uint8_t detectOled(int tries, uint8_t &err);   // returns address found, or 0
+  void startDisplay();
+  bool checkOled();     // hot-swap: notice unplug / replug; true if OLED present
 
   uint32_t _imageIndex;
   bool     _prevRunActive;

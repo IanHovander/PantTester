@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "MotorController.h"
+#include "DebugConfig.h"
 
 namespace {
   constexpr int PWM_FREQ       = 100;
@@ -27,7 +28,7 @@ void MotorController::begin() {
   // Pin-based LEDC API (core 3.x): auto-assigns a channel/timer and is the
   // mainstream, well-tested path on the ESP32-C3. Writes are addressed by pin.
   bool ok = ledcAttach(_pwmPin, PWM_FREQ, PWM_RESOLUTION);
-  Serial.printf("M%d LEDC attach pin %d @ %dHz/%dbit -> %s\n",
+  DBG_PRINTF("M%d LEDC attach pin %d @ %dHz/%dbit -> %s\n",
                 _motorId, _pwmPin, PWM_FREQ, PWM_RESOLUTION, ok ? "ok" : "FAILED");
   writeBrakeCenter(false);
 
