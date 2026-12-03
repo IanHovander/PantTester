@@ -33,6 +33,21 @@ arduino-cli upload  --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc -p <port> 5026_3_Mo
 
 If a new board's OLED stays blank and the serial log repeats `invalid header: 0xffffffff`, the flash is empty: upload the firmware.
 
+### Debug and release builds
+
+`DEBUG_MODE` in [`DebugConfig.h`](5026_3_MotorTester_For_PCB/DebugConfig.h) picks the build:
+
+- `1` (debug, the default in the repo): serial log over USB, plus the Wi-Fi web page and over-the-air updates described below.
+- `0` (release): no serial output, and the radio never turns on. The Wi-Fi, web page and OTA code isn't even compiled in, so the release build is less than half the size (about 31% of flash instead of 89%).
+
+### Flashing many boards with the release build
+
+[`release-flash/`](release-flash) holds a Windows script that builds the release firmware once, without editing your sketch, then flashes it onto boards one after another. You plug a board in, it flashes and beeps, and you unplug it. It keeps each board's calibration. Step-by-step instructions are in [`release-flash/README.md`](release-flash/README.md).
+
+### OLED hot-swap
+
+The OLED can be unplugged and plugged back in while the board is running. The firmware notices within about a tenth of a second and sets the screen up again.
+
 ## First-time calibration
 
 Hold the thumbstick button down while you power the board on.
@@ -42,7 +57,7 @@ Hold the thumbstick button down while you power the board on.
 
 The stick's center is captured again at every power-up, so leave it alone while the board starts.
 
-## Web page
+## Web page (debug build only)
 
 The board broadcasts an open Wi-Fi network called **MotorTester**. Join it and open http://192.168.4.1 to see live diagnostics: stick, battery, outputs and system info.
 

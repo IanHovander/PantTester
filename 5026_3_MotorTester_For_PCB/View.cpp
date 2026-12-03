@@ -1,4 +1,5 @@
 #include "View.h"
+#include "DebugConfig.h"
 #include <Wire.h>
 #include "uiAssets.h"
 #include "uiState.h"
@@ -44,49 +45,145 @@ static inline int rounded10(double p) {
 // tweak this if you want 1px left/right without hunting through code
 static constexpr int PCT_X_OFFSET = 10;
 
+// u8g2 "pulses the reset pin" during init and waits 100 + 100 + 100 ms doing it,
+// even when there is no reset pin (our 4-pin module has none; the SSD1306 only
+// needs 3 us anyway). That's 300 ms of dead time per init, with the main loop
+// frozen (no joystick/Run handling). While s_skipInitDelays is set we swallow
+// u8g2's millisecond delays; everything else goes to the normal Arduino handler.
+static bool s_skipInitDelays = false;
+static uint8_t gpioAndDelay(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void *arg_ptr) {
+  if (msg == U8X8_MSG_DELAY_MILLI && s_skipInitDelays) return 1;
+  return u8x8_gpio_and_delay_arduino(u8x8, msg, arg_int, arg_ptr);
+}
+
 View::View(const UiState &state, int sclPin, int sdaPin)
   : _display(U8G2_R0, U8X8_PIN_NONE, sclPin, sdaPin),  // clock=SCL, data=SDA
     _state(state),
+    _sclPin(sclPin),
+    _sdaPin(sdaPin),
     _imageIndex(0),
     _prevRunActive(false)
 {
+  _display.getU8x8()->gpio_and_delay_cb = gpioAndDelay;
   for (int i = 0; i < (int)MOTOR_COUNT; i++) {
     _dispRounded[i] = rounded10(_state.percents[i]);
     _dispChangeStreak[i] = 0;
   }
 }
 
-static bool i2cAcks(uint8_t addr) {
+// Wire error code for an empty write to addr (0 = ACK, 2 = address NACK).
+static uint8_t i2cProbe(uint8_t addr) {
   Wire.beginTransmission(addr);
-  return Wire.endTransmission() == 0;
+  return Wire.endTransmission();
+}
+
+// I2C bus recovery. If the C3 resets in the middle of a transfer (upload,
+// reset button, brownout), the OLED can be left partway through a byte and
+// ignore the next START. Always send 9 SCL clocks (one byte + ACK) so it
+// finishes whatever it was doing, then a STOP to put it back to idle.
+static void i2cBusClear(int scl, int sda) {
+  pinMode(sda, INPUT_PULLUP);
+  pinMode(scl, INPUT_PULLUP);
+  delayMicroseconds(10);
+  for (int i = 0; i < 9; i++) {
+    pinMode(scl, OUTPUT); digitalWrite(scl, LOW); delayMicroseconds(5);
+    pinMode(scl, INPUT_PULLUP);                   delayMicroseconds(5);
+  }
+  // STOP: SDA rises while SCL is high (SDA is pulled low with SCL low first,
+  // so this can't be mistaken for a START).
+  pinMode(scl, OUTPUT); digitalWrite(scl, LOW); delayMicroseconds(5);
+  pinMode(sda, OUTPUT); digitalWrite(sda, LOW); delayMicroseconds(5);
+  pinMode(scl, INPUT_PULLUP);                   delayMicroseconds(5);
+  pinMode(sda, INPUT_PULLUP);                   delayMicroseconds(5);
+}
+
+// Recover the bus, then look for the OLED at 0x3C / 0x3D.
+// Returns the address that answered, or 0 if none did.
+uint8_t View::detectOled(int tries, uint8_t &err) {
+  Wire.end();                    // release the pins so we can bit-bang them
+  i2cBusClear(_sclPin, _sdaPin);
+  Wire.begin(_sdaPin, _sclPin);
+
+  err = 0;
+  for (int t = 0; t < tries; t++) {
+    err = i2cProbe(0x3C);
+    if (err == 0) return 0x3C;
+    if (i2cProbe(0x3D) == 0) return 0x3D;   // some modules ship at 0x3D
+    if (t + 1 < tries) delay(10);
+  }
+  return 0;
+}
+
+void View::startDisplay() {
+  _display.setI2CAddress((_oledAddr ? _oledAddr : 0x3C) << 1);
+  s_skipInitDelays = true;       // no reset pin -> skip u8g2's 300 ms reset waits
+  _display.begin();
+  s_skipInitDelays = false;
+  _display.setBusClock(400000);
+  _display.setFont(silom_9px);
 }
 
 void View::begin() {
-  _display.begin();              // also starts Wire on our SDA/SCL pins
+  // Idle line levels before we touch anything (1 = high, healthy).
+  pinMode(_sdaPin, INPUT_PULLUP);
+  pinMode(_sclPin, INPUT_PULLUP);
+  delayMicroseconds(10);
+  const int sdaIdle = digitalRead(_sdaPin);
+  const int sclIdle = digitalRead(_sclPin);
 
-  // Bring-up self-test: is anything answering on the OLED bus?
-  if (i2cAcks(0x3C)) {
-    _oledAddr = 0x3C;
-  } else if (i2cAcks(0x3D)) {    // some modules ship strapped to 0x3D
-    _oledAddr = 0x3D;
-    _display.setI2CAddress(0x3D << 1);
-    _display.begin();            // re-init at the right address
+  uint8_t err;
+  _oledAddr = detectOled(5, err);
+  DBG_PRINTF("OLED: %s (0x%02X) idle SDA=%d SCL=%d err=%u\n",
+                _oledAddr ? "found" : "NOT FOUND", _oledAddr, sdaIdle, sclIdle, err);
+
+  startDisplay();                // init anyway; checkOled() re-inits if it shows up later
+}
+
+// Hot-swap support. Unplugging the OLED cuts its power, so when it's plugged
+// back in it comes up blank and uninitialized (display off) and would ignore
+// our frames forever. So we keep pinging it:
+//  - present (every 100 ms): two missed pings in a row = unplugged
+//    (a single miss is ignored as noise)
+//  - absent (every 50 ms): recover the bus and look again. It must answer two
+//    pings in a row before we init it -- that rides out the contact bounce of
+//    pushing the header in, so we init once instead of init/lost/init.
+static constexpr uint32_t OLED_CHECK_PRESENT_MS = 100;
+static constexpr uint32_t OLED_CHECK_ABSENT_MS  = 50;
+
+bool View::checkOled() {
+  const uint32_t interval = _oledAddr ? OLED_CHECK_PRESENT_MS : OLED_CHECK_ABSENT_MS;
+  if (millis() - _lastOledCheckMs < interval) return _oledAddr != 0;
+  _lastOledCheckMs = millis();
+
+  if (_oledAddr) {
+    if (i2cProbe(_oledAddr) == 0) { _oledMisses = 0; return true; }
+    if (++_oledMisses < 2) return true;
+    DBG_PRINTLN("OLED: lost (unplugged?)");
+    _oledAddr = 0;
+    _oledMisses = 0;
+    _oledHits = 0;
+    return false;
   }
-  Serial.printf("OLED: %s (0x%02X)\n", _oledAddr ? "found" : "NOT FOUND", _oledAddr);
 
-  _display.setBusClock(400000);
-  _display.setFont(silom_9px);
+  uint8_t err;
+  const uint8_t addr = detectOled(1, err);
+  if (!addr) { _oledHits = 0; return false; }
+  if (++_oledHits < 2) return false;          // seen once; confirm on the next ping
 
-  // Splash: if this shows and then the screen goes blank/frozen, the OLED is
-  // fine and the firmware is stalling later in setup().
-  showMessage("MotorTester", "starting...");
+  _oledAddr = addr;
+  _oledHits = 0;
+  const uint32_t t0 = millis();
+  startDisplay();
+  DBG_PRINTF("OLED: found (0x%02X), initialized in %lu ms\n", _oledAddr, millis() - t0);
+  return true;
 }
 
 void View::step() {
-  drawStep();
+  if (checkOled()) drawStep();   // don't spam the bus while it's unplugged
 }
 
 void View::showCalibration(int xMin, int xMax, int yMin, int yMax) {
+  if (!checkOled()) return;     // hot-swap: skip drawing while unplugged
   _display.clearBuffer();
   _display.setDrawColor(1);
   _display.setFont(silom_9px);
@@ -105,6 +202,7 @@ void View::showCalibration(int xMin, int xMax, int yMin, int yMax) {
 }
 
 void View::showCalMenu(int sel) {
+  if (!checkOled()) return;     // hot-swap: skip drawing while unplugged
   _display.clearBuffer();
   _display.setDrawColor(1);
   _display.setFont(silom_9px);
@@ -121,6 +219,7 @@ void View::showCalMenu(int sel) {
 }
 
 void View::showVoltageCal(double voltsNow) {
+  if (!checkOled()) return;     // hot-swap: skip drawing while unplugged
   _display.clearBuffer();
   _display.setDrawColor(1);
   _display.setFont(silom_9px);
@@ -139,6 +238,7 @@ void View::showVoltageCal(double voltsNow) {
 }
 
 void View::showMessage(const char *line1, const char *line2) {
+  if (!checkOled()) return;     // hot-swap: skip drawing while unplugged
   _display.clearBuffer();
   _display.setDrawColor(1);
   _display.setFont(silom_9px);

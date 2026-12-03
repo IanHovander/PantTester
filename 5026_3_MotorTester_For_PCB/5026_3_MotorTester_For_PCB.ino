@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include "DebugConfig.h"   // DEBUG_MODE: console logging + WiFi/web/OTA on (1) or off (0)
 #include <U8g2lib.h>
 #include <ezButton.h>
 
@@ -11,7 +12,9 @@
 #include "uiState.h"
 #include "StateStore.h"
 #include "JoystickCal.h"
+#if DEBUG_MODE
 #include "WebMonitor.h"
+#endif
 
 //----- PINS (ESP32-C3-MINI-1U; numbers are GPIO / IOn) --------
 // Joystick
@@ -57,11 +60,13 @@ MotorController motor3(uiState, 3, MOTOR_3_PWM_PIN);
 Controller      controller(uiState, joystick, battery, motor1, motor2, motor3);
 View            view(uiState, I2C_SCL_PIN, I2C_SDA_PIN);
 
+#if DEBUG_MODE
 // Web diagnostics (serial-monitor replacement) -> open network "MotorTester",
 // then http://192.168.4.1 . Leave WIFI_SSID/PASS empty for the open AP.
 const char WIFI_SSID[] = "";
 const char WIFI_PASS[] = "";
 WebMonitor      webMonitor(uiState, "MotorTester", WIFI_SSID, WIFI_PASS);
+#endif
 
 // ---------- Boot-time calibration (entered by holding the button at power-up) ----------
 // Virgin board (nothing in flash): a factory sweep also auto-captures the 12V
@@ -186,7 +191,7 @@ static void runCalibrationMenu() {
 }
 
 void setup() {
-  Serial.begin(115200);
+  DBG_BEGIN(115200);
 
   view.begin();          // OLED up first (needed for calibration prompts)
   uiState.oledAddr = view.oledAddress();   // shown on the web page (System card)
@@ -212,12 +217,17 @@ void setup() {
     joystick.captureCenter();                      // re-center (stick released now)
   }
 
-  webMonitor.begin();    // WiFi + web server
+#if DEBUG_MODE
+  webMonitor.begin();    // WiFi + web server + OTA
+#endif
 }
 
 void loop() {
   controller.step();    // joystick + battery + motor updates uiState
   stateStore.step();    // persist uiState changes (delayed, wear-safe)
-  view.step();          // render from uiState
-  webMonitor.step();    // serve the web dashboard
+  view.step();          // render from uiState (also re-finds a late OLED)
+  uiState.oledAddr = view.oledAddress();
+#if DEBUG_MODE
+  webMonitor.step();    // serve the web dashboard + OTA
+#endif
 }

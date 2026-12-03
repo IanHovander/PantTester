@@ -1,3 +1,6 @@
+#include "DebugConfig.h"
+#if DEBUG_MODE   // whole file: WiFi, web dashboard and OTA exist only in debug builds
+
 #include "WebMonitor.h"
 
 #include <WiFi.h>
@@ -93,7 +96,7 @@ void WebMonitor::begin() {
   WiFi.mode(WIFI_AP);
   _wifiUp = WiFi.softAP(_hostname);  // open (no password)
   delay(100);                        // let the AP interface come up
-  Serial.printf("SoftAP '%s' %s. Join it, then open http://%s\n",
+  DBG_PRINTF("SoftAP '%s' %s. Join it, then open http://%s\n",
                 _hostname, _wifiUp ? "started" : "FAILED to start",
                 WiFi.softAPIP().toString().c_str());
 
@@ -102,18 +105,18 @@ void WebMonitor::begin() {
   // If an SSID was provided, connect straight to it. Handy for a quick bench
   // test -- no phone/AP dance. Falls through to the portal if it can't connect.
   if (_ssid && _ssid[0] != '\0') {
-    Serial.printf("Connecting to WiFi '%s'", _ssid);
+    DBG_PRINTF("Connecting to WiFi '%s'", _ssid);
     WiFi.mode(WIFI_STA);
     WiFi.begin(_ssid, _pass);
     unsigned long start = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
       delay(250);
-      Serial.print('.');
+      DBG_PRINT('.');
     }
-    Serial.println();
+    DBG_PRINTLN();
     _wifiUp = (WiFi.status() == WL_CONNECTED);
     if (!_wifiUp)
-      Serial.println("Direct connect failed; opening the setup portal.");
+      DBG_PRINTLN("Direct connect failed; opening the setup portal.");
   }
 
   // --- Option B: WiFiManager captive portal (default) ---
@@ -134,27 +137,27 @@ void WebMonitor::begin() {
 
   if (!_wifiUp) {
     // No WiFi is fine -- the motor tester still runs; there's just no web UI.
-    Serial.println("WiFi not up; running without the web monitor.");
+    DBG_PRINTLN("WiFi not up; running without the web monitor.");
     return;
   }
 
 #if !WIFI_BRINGUP_SOFTAP
-  Serial.print("WiFi connected. IP: ");
-  Serial.println(WiFi.localIP());
+  DBG_PRINT("WiFi connected. IP: ");
+  DBG_PRINTLN(WiFi.localIP());
   WiFi.setSleep(false);   // disable modem power-save: steadier TCP + OTA
 #endif
 
   if (MDNS.begin(_hostname)) {
     MDNS.addService("http", "tcp", 80);
-    Serial.printf("Open http://%s.local\n", _hostname);
+    DBG_PRINTF("Open http://%s.local\n", _hostname);
   }
 
   // Wireless firmware upload (Arduino IDE network port), same mDNS hostname.
   ArduinoOTA.setHostname(_hostname);
   ArduinoOTA.setPassword(OTA_PASSWORD);
-  ArduinoOTA.onStart([]() { Serial.println("OTA update starting..."); });
-  ArduinoOTA.onEnd([]()   { Serial.println("\nOTA complete; rebooting."); });
-  ArduinoOTA.onError([](ota_error_t e) { Serial.printf("OTA error [%u]\n", e); });
+  ArduinoOTA.onStart([]() { DBG_PRINTLN("OTA update starting..."); });
+  ArduinoOTA.onEnd([]()   { DBG_PRINTLN("\nOTA complete; rebooting."); });
+  ArduinoOTA.onError([](ota_error_t e) { DBG_PRINTF("OTA error [%u]\n", e); });
   ArduinoOTA.begin();
 
   _server.on("/",     [this]() { handleRoot(); });
@@ -162,11 +165,11 @@ void WebMonitor::begin() {
 
   if (_i2cScan) {
     _server.on("/i2c", [this]() { handleI2CScan(); });
-    Serial.printf("I2C scanner ready (SDA=%d, SCL=%d)\n", _i2cSda, _i2cScl);
+    DBG_PRINTF("I2C scanner ready (SDA=%d, SCL=%d)\n", _i2cSda, _i2cScl);
   }
 
   _server.begin();
-  Serial.println("Web monitor started.");
+  DBG_PRINTLN("Web monitor started.");
 }
 
 // Probe every 7-bit address (bit-banged) and report which ones ACK, plus the
@@ -266,3 +269,5 @@ String WebMonitor::buildJson() {
   json += "}";
   return json;
 }
+
+#endif  // DEBUG_MODE
