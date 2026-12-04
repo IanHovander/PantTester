@@ -17,7 +17,7 @@ Upload each Gerber zip to your PCB fab as-is (for example JLCPCB). Both boards a
 
 Open the `.epro2` file in [EasyEDA Pro](https://pro.easyeda.com) (free; desktop app or browser) with **File → Open Project**. The parts list (BOM) is in the project: **File → Export → Bill of Materials**.
 
-The projects are also on OSHWLab, still waiting for review at the time of writing: [Board 1](https://oshwlab.com/ianhovander/prototypetester) · [Board 2](https://oshwlab.com/ianhovander/prototypetester_board2).
+The projects are also on OSHWLab: [Board 1](https://oshwlab.com/ianhovander/prototypetester) · [Board 2](https://oshwlab.com/ianhovander/prototypetester_board2).
 
 Everything else (3D model, case print files, parts links): https://www.team5026.com/PantTester
 
