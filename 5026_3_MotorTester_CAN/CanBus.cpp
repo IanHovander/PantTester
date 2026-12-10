@@ -124,6 +124,13 @@ namespace {
   volatile uint8_t  s_testPid[3]     = {0, 0, 0};
   volatile float    s_testVel[3]     = {0, 0, 0};   // position setpoint velocity (feedforward)
   volatile float    s_testFF[3]      = {0, 0, 0};   // extra feedforward volts (2026)
+  // Travel window per slot (setTravelLimits): sets the LimitForward/Reverse
+  // motion flags in every command, so nothing is saved in the motor.
+  volatile bool     s_limOn[3]       = {false, false, false};
+  volatile float    s_limLo[3]       = {0, 0, 0};
+  volatile float    s_limHi[3]       = {0, 0, 0};
+  constexpr float   LIM_LOOKAHEAD_S  = 0.03f;   // status + command delay at speed
+  volatile uint32_t s_limHits[3]     = {0, 0, 0}; // frames sent with a limit flag
   volatile uint8_t  s_protoAlt[64] = {0};           // frames in a row claiming the other year
   volatile uint32_t s_protoStray = 0, s_protoFlips = 0;
   volatile uint16_t s_strayApi = 0;
@@ -453,7 +460,26 @@ namespace {
   // Command for device `dev` (year pr) from slot `src`'s demand; sign -1
   // mirrors it (a follower that can't use the Follower request). Position
   // can't be mirrored (absolute): returns false.
+  bool buildSlotCommandRaw(int src, int dev, Kraken::Proto pr, float sign, uint32_t now, Frame &f);
+
+  // Command plus the travel-window flags (2026: bit 6 = no forward motion,
+  // bit 7 = no reverse motion). Worked out here in the CAN task from the
+  // newest position, so a slow main loop can't leave them stale. Only the
+  // slot's own motor (not a follower), never on neutral/brake frames.
   bool buildSlotCommand(int src, int dev, Kraken::Proto pr, float sign, uint32_t now, Frame &f) {
+    if (!buildSlotCommandRaw(src, dev, pr, sign, now, f)) return false;
+    if (s_limOn[src] && pr == Kraken::Proto::Y2026 && dev == s_slotDev[src] && f.len == 8) {
+      const uint16_t api = FrcCan::apiOf(f.id);
+      if (api != Kraken::P2026.apiNeutral && api != Kraken::P2026.apiBrake) {
+        const float p = s_talonPos[dev], ahead = p + s_talonVel[dev] * LIM_LOOKAHEAD_S;
+        if (p >= s_limHi[src] || ahead >= s_limHi[src]) { f.data[0] |= 0x40; s_limHits[src]++; }
+        if (p <= s_limLo[src] || ahead <= s_limLo[src]) { f.data[0] |= 0x80; s_limHits[src]++; }
+      }
+    }
+    return true;
+  }
+
+  bool buildSlotCommandRaw(int src, int dev, Kraken::Proto pr, float sign, uint32_t now, Frame &f) {
     bool test = (int32_t)(s_testUntilMs[src] - now) > 0;
     f.ext = true;
     float v = test ? s_testDuty[src] : s_duty[src];
@@ -701,6 +727,14 @@ void setTestDemand(uint8_t slot, float duty, uint32_t holdMs) {
   s_testDuty[slot] = duty;
   s_testUntilMs[slot] = millis() + holdMs;
 }
+
+void setTravelLimits(uint8_t slot, bool on, float lo, float hi) {
+  if (slot > 2) return;
+  s_limOn[slot] = false;
+  s_limLo[slot] = lo; s_limHi[slot] = hi;
+  s_limOn[slot] = on;
+}
+uint32_t travelLimitHits(uint8_t slot) { return slot > 2 ? 0 : s_limHits[slot]; }
 
 void setTestControl(uint8_t slot, Ctl mode, float value, uint8_t pidSlot, uint32_t holdMs, float vel, float ff) {
   if (slot > 2) return;

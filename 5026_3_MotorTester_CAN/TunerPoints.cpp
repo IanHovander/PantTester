@@ -102,22 +102,26 @@ bool Tuner::ptNeedsHome() const { return _pts[_slot].ref == 1 && _pts[_slot].mec
 
 // Soft limits on the motor: the points' range + 5 % (it refuses to drive
 // further out on its own, whatever we send). Rewritten at each move start.
+// Travel window = points +- 5 % (at least 0.02). Sent as flags with every
+// command (Can::setTravelLimits), never saved in the motor: unplugging the
+// PantTester mid-tune leaves nothing behind. Off = also clear saved soft
+// limits an older firmware may have left on.
 void Tuner::ptSoftLimits(bool on) {
   const int dev = Can::slotDeviceId(_slot);
-  if (dev < 0) { _softDev[_slot] = -1; return; }
   if (!on) {
-    if (_softDev[_slot] < 0) return;
-    Can::ConfigParam p[2] = {Can::cfgInt(Kraken::Cfg::FWD_SOFT_EN, 0), Can::cfgInt(Kraken::Cfg::REV_SOFT_EN, 0)};
-    if (Can::configWrite(_slot, p, 2) != 0) message("Soft limit off failed");
+    if (_travelOn[_slot]) { Can::setTravelLimits(_slot, false); _travelOn[_slot] = false; }
+    if (_softDev[_slot] >= 0 && dev == _softDev[_slot]) {
+      Can::ConfigParam p[2] = {Can::cfgInt(Kraken::Cfg::FWD_SOFT_EN, 0), Can::cfgInt(Kraken::Cfg::REV_SOFT_EN, 0)};
+      if (Can::configWrite(_slot, p, 2) != 0) { message("Soft limit off failed"); return; }
+    }
     _softDev[_slot] = -1;
     return;
   }
+  if (dev < 0) return;
   float lo, hi; ptRange(lo, hi);
   const float m = fmaxf(0.05f * (hi - lo), 0.02f);
-  Can::ConfigParam p[4] = {Can::cfgFloat(Kraken::Cfg::FWD_SOFT_TH, hi + m), Can::cfgFloat(Kraken::Cfg::REV_SOFT_TH, lo - m),
-                           Can::cfgInt(Kraken::Cfg::FWD_SOFT_EN, 1), Can::cfgInt(Kraken::Cfg::REV_SOFT_EN, 1)};
-  if (Can::configWrite(_slot, p, 4) == 0) _softDev[_slot] = (int8_t)dev;
-  else message("Soft limits failed");
+  Can::setTravelLimits(_slot, true, lo - m, hi + m);
+  _travelOn[_slot] = true;
 }
 
 // Where a trapezoid move from -> goal (v max, a accel) is t s after the start.
@@ -317,7 +321,20 @@ static float profileTime(float dist, float vc, float a) {
   return dist > vc * vc / a ? dist / vc + vc / a : 2.0f * sqrtf(dist / a);
 }
 
-void Tuner::ptStartMove(float goal) {
+// Refuses when the motor is far outside its points (more than the points'
+// span, at least 0.5 rot): the zero was lost (motor restarted, spun in
+// another mode, slipped), and driving all the way back is never what's wanted.
+bool Tuner::ptStartMove(float goal) {
+  {
+    float lo, hi; ptRange(lo, hi);
+    const float far = fmaxf(hi - lo, 0.5f), pos = Can::slotPosition(_slot);
+    if (pos < lo - far || pos > hi + far) {
+      char m[28]; snprintf(m, sizeof(m), "%.0f rot off points!", pos < lo ? lo - pos : pos - hi);
+      message(m, 2500);
+      _running = false;
+      return false;
+    }
+  }
   _ptJog = 0;
   _ptMM = ptUseMM();              // decided once per move, never mid-move
   _ptGoal = goal;
@@ -326,7 +343,8 @@ void Tuner::ptStartMove(float goal) {
   _qMs = millis();
   _ptBadMs = 0;
   ptSoftLimits(true);
-  _ptT0 = millis();                      // after the config write
+  _ptT0 = millis();
+  return true;
 }
 
 // Called from drive() while running on the Points page.
@@ -428,7 +446,7 @@ void Tuner::stepPoints(const JoyDirs &d) {
     _ptArmed = false;
     if (dev < 0) { message("No motor"); return; }
     if (_ptCfgDev != dev && !ptWriteMotion()) { message("Write failed"); return; }
-    ptStartMove(q.pt[_ptSel]);
+    if (!ptStartMove(q.pt[_ptSel])) return;
     _ptArmed = true;
     _running = true;
     return;
@@ -736,7 +754,7 @@ void Tuner::stepRefine(const JoyDirs &d) {
     if (_ptCfgDev != dev && !ptWriteMotion()) { message("Write failed"); _running = false; return; }
     // Next goal: the farther of A / B.
     const float goal = fabsf(pos - a) > fabsf(pos - b) ? a : b;
-    ptStartMove(goal);
+    if (!ptStartMove(goal)) return;
     _pwFrom = pos;
     _pwT0 = now;
     _pwT = profileTime(goal - pos, q.cruise * _ptScale, q.accel * _ptScale) + (q.jerk > 0 ? q.accel / q.jerk : 0);

@@ -250,7 +250,8 @@ private:
   // Safety (12-09): soft limits on the motor, a move watchdog, gentle first
   // moves (speed scale + stator current limit), homing.
   bool     _homed[MOTOR_COUNT] = {false, false, false};
-  int8_t   _softDev[MOTOR_COUNT] = {-1, -1, -1};   // device soft limits are on for
+  bool     _travelOn[MOTOR_COUNT] = {false, false, false};   // per-command travel window on (Points)
+  int8_t   _softDev[MOTOR_COUNT] = {-1, -1, -1};   // device with saved soft limits to clear (older firmware left them on)
   bool     _ptFault = false;
   uint32_t _ptBadMs = 0, _ptT0 = 0;
   float    _ptScale = 1.0f, _ptFrom = 0;
@@ -296,7 +297,7 @@ private:
   bool  ptUseMM() const;
   bool  ptWriteMotion();
   void  ptProfile(float goal, float dt);
-  void  ptStartMove(float goal);
+  bool  ptStartMove(float goal);   // false = refused (message shown)
   void  pointsDrive();
   void  openPoints();
   void  stepPoints(const JoyDirs &d);

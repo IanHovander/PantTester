@@ -54,7 +54,7 @@ The OLED can be unplugged and plugged back in while the board is running. The fi
 
 - Duty, voltage, velocity and position control, plus shooter and shot-profile modes
 - Gains editing, with exact number entry for gains and gear ratios (entered as tooth stages)
-- Auto-tune of kS/kV/kA/kG, and a Motion Magic tune wizard with safe bring-up: soft limits, a following-error watchdog, and gentle low-current first moves
+- Auto-tune of kS/kV/kA/kG, and a Motion Magic tune wizard with safe bring-up: a travel window sent with every command (nothing saved in the motor), a following-error watchdog, and gentle low-current first moves
 - Arm gravity compensation, zeroed from a hard stop or a remote CANcoder
 - Live motor current, supply voltage, temperature and faults (2026 firmware); the Motion Magic watchdog stops on a brownout or when stuck at the current limit
 - Shooter mode with an optional Motion Magic Velocity spin-up ramp
