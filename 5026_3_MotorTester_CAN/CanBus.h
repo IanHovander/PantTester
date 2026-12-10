@@ -115,6 +115,13 @@ void testCommandInfo(uint8_t slot, char *b, size_t n);   // debug: the live test
 void setTestControl(uint8_t slot, Ctl mode, float value, uint8_t pidSlot, uint32_t holdMs,
                     float vel = 0.0f, float ff = 0.0f);
 
+// Travel window for the slot's own motor, in its position units: while on,
+// every command carries the Talon's LimitForwardMotion / LimitReverseMotion
+// flags once the position (or where it will be 30 ms ahead) is past hi / lo.
+// Nothing is written to the motor's settings. 2026 firmware only.
+void setTravelLimits(uint8_t slot, bool on, float lo = 0.0f, float hi = 0.0f);
+uint32_t travelLimitHits(uint8_t slot);   // commands sent with a limit flag (debug)
+
 // Write config params (gains, set position) to the Talon on UI slot 0..2.
 // Blocks the caller (never the CAN task) until the Talon answers or
 // timeoutMs passes. Returns 0 on success, <0 on error:

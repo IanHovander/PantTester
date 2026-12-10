@@ -201,8 +201,14 @@ bool Tuner::ensureGainsFor(uint8_t slot, uint8_t pid) {
 }
 
 void Tuner::drive() {
-  // Points' soft limits must not hold back any other mode.
-  if (_page != PTS && _softDev[_slot] >= 0) ptSoftLimits(false);
+  // Saved soft limits (left by older firmware) must not hold back any mode.
+  if (_softDev[_slot] >= 0) {
+    if (_softDev[_slot] == Can::slotDeviceId(_slot)) {
+      Can::ConfigParam p[2] = {Can::cfgInt(Kraken::Cfg::FWD_SOFT_EN, 0), Can::cfgInt(Kraken::Cfg::REV_SOFT_EN, 0)};
+      if (Can::configWrite(_slot, p, 2) != 0) message("Soft limit off failed");
+    }
+    _softDev[_slot] = -1;
+  }
   if (_page == SHOTP) { shotDrive(); return; }
   if (_page == PTS) { pointsDrive(); return; }
   if (_page == GUIDE || _page == AUTO) { Can::setTestControl(_slot, _gCtl, _gCmd, _gPid, RUN_REFRESH_MS); return; }
@@ -344,6 +350,9 @@ void Tuner::step() {
   // A motor that left the bus may have restarted (position from 0): home again.
   for (int i = 0; i < (int)MOTOR_COUNT; i++) if (Can::slotDeviceId(i) < 0) _homed[i] = false;
   if (_s.tunerOpen) elecCheck();
+  // Points' travel window only while Points is open on that slot.
+  for (int i = 0; i < (int)MOTOR_COUNT; i++)
+    if (_travelOn[i] && !(_s.tunerOpen && _page == PTS && i == _slot)) { Can::setTravelLimits(i, false); _travelOn[i] = false; }
   newMotorCheck();                // may open the Tuner on the new-motor popup
   if (!_s.tunerOpen) {
     if (_wasOpen) {

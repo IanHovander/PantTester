@@ -186,6 +186,14 @@ namespace {
       if (r) { infoLine("rates err %d", r); fail(); } else ok();
       return;
     }
+    if (!strcmp(c, "lim") && argc >= 3) {   // !lim M on|off [lo hi]: travel window flags; prints hits
+      int slot = atoi(argv[1]) - 1;
+      if (slot < 0 || slot > 2) { fail(); return; }
+      if (!strcmp(argv[2], "on") && argc >= 5) Can::setTravelLimits(slot, true, (float)atof(argv[3]), (float)atof(argv[4]));
+      else if (!strcmp(argv[2], "off")) Can::setTravelLimits(slot, false);
+      infoLine("lim hits %lu pos %.3f", (unsigned long)Can::travelLimitHits(slot), Can::slotPosition(slot));
+      ok(); return;
+    }
     if (!strcmp(c, "k"))    { ok(); return; }
     if (!strcmp(c, "q") && argc >= 2) { s_paused = atoi(argv[1]) != 0; ok(); return; }
     if (!strcmp(c, "hb") && argc >= 2) {
