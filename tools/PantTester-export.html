@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PantTester: tuned values for robot code</title>
+<style>
+  :root {
+    --bg: #0b0e14; --panel: #131824; --line: #232b3d; --text: #e6e9ef; --dim: #8b93a7;
+    --blue: #4aa8ff; --yellow: #ffd23f; --green: #3ccf7e; --red: #ff6b6b;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 14px; padding: 18px 28px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 19px; margin: 0; font-weight: 650; }
+  header h1 span { color: var(--yellow); }
+  .chip { font: 600 12px var(--mono); padding: 3px 8px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); color: var(--dim); }
+  .chip.ok { color: var(--green); border-color: #1f5a3c; }
+  .chip.bad { color: var(--red); border-color: #6a2a2a; }
+  main { max-width: 1180px; margin: 0 auto; padding: 22px 28px 60px; }
+  button { font: 600 14px system-ui, sans-serif; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 9px 16px; cursor: pointer; }
+  button.primary { background: var(--blue); color: #04121f; border-color: var(--blue); }
+  button:disabled { opacity: .45; cursor: default; }
+  .hero { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px 24px; display: flex; gap: 22px; align-items: center; }
+  .hero p { margin: 4px 0 0; color: var(--dim); }
+  .hero .grow { flex: 1; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 22px; margin-top: 22px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; font-weight: 650; }
+  .rec { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; display: grid; grid-template-columns: auto 1fr auto; gap: 4px 12px; align-items: start; }
+  .rec input { margin-top: 4px; width: 16px; height: 16px; accent-color: var(--blue); }
+  .rec .what { font-weight: 650; }
+  .rec .what .m { display: inline-block; font: 700 12px var(--mono); color: #04121f; background: var(--yellow); border-radius: 4px; padding: 1px 6px; margin-right: 6px; }
+  .rec .when { font-size: 13px; color: var(--dim); text-align: right; white-space: nowrap; }
+  .rec .when b { color: var(--text); font-weight: 600; }
+  .rec .vals { grid-column: 2 / 4; font: 13px var(--mono); color: #b9c3d8; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .rec .vals span i { color: var(--dim); font-style: normal; }
+  .rec.old { opacity: .7; }
+  .codehead { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+  .codehead h2 { margin: 0; flex: 1; }
+  pre { margin: 0; background: #0f131c; border: 1px solid var(--line); border-radius: 12px; padding: 16px; font: 12.5px/1.5 var(--mono); color: #d7deea; overflow: auto; max-height: 70vh; white-space: pre; }
+  pre .c { color: #7f8aa3; } pre .k { color: #ff9ecf; } pre .n { color: #ffd23f; } pre .t { color: #4aa8ff; }
+  .how { margin-top: 22px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; color: var(--dim); }
+  .how ol { margin: 6px 0 0 18px; padding: 0; } .how li { margin: 4px 0; } .how code { font: 13px var(--mono); color: var(--text); }
+  .toast { position: fixed; right: 24px; bottom: 24px; background: var(--green); color: #04121f; font-weight: 650; padding: 10px 16px; border-radius: 10px; opacity: 0; transform: translateY(8px); transition: .2s; }
+  .toast.show { opacity: 1; transform: none; }
+  .empty { color: var(--dim); padding: 18px 4px; }
+  #log { font: 12px var(--mono); color: var(--dim); margin-top: 10px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>PantTester</span> &rarr; robot code</h1>
+  <span id="status" class="chip">not connected</span>
+  <span id="fw" class="chip" hidden></span>
+</header>
+<main>
+  <section class="hero">
+    <div class="grow">
+      <div style="font-weight:650;font-size:17px">Plug the PantTester into this laptop's USB port.</div>
+      <p id="heroText">Chrome or Edge. The first time, click Connect and pick the PantTester (USB JTAG/serial). After that, keep this tab open: plugging it in fetches the values on its own.</p>
+    </div>
+    <button id="connect" class="primary">Connect</button>
+    <button id="refresh" disabled>Fetch again</button>
+  </section>
+
+  <div class="grid">
+    <section>
+      <h2>Tuned values, newest change first</h2>
+      <div id="records"><div class="empty">Nothing yet.</div></div>
+    </section>
+    <section>
+      <div class="codehead">
+        <h2>Java (Phoenix 6)</h2>
+        <button id="copy" disabled>Copy</button>
+        <button id="download" disabled>Download .java</button>
+        <button id="json" disabled title="Raw values">JSON</button>
+      </div>
+      <pre id="code"><span class="c">// Connect a PantTester to see code here.</span></pre>
+    </section>
+  </div>
+
+  <section class="how">
+    <b style="color:var(--text)">Adding it to the robot project</b>
+    <ol>
+      <li>Download <code>PantTesterTuning.java</code> into <code>src/main/java/frc/robot/</code> (or copy and paste it into a new file with that name). Change the <code>package</code> line if your robot code uses another package.</li>
+      <li>Apply each motor's settings once, when the robot starts: <code>motor.getConfigurator().apply(PantTesterTuning.M1.config());</code></li>
+      <li>Moves between taught points: <code>motor.setControl(new MotionMagicVoltage(PantTesterTuning.M1.POINT_B).withSlot(1));</code> Where 0 is depends on how it was zeroed on the PantTester: <b>hard stop</b>: rest it on the stop and call <code>motor.setPosition(PantTesterTuning.M1.HOME_POSITION)</code> at startup; <b>CANcoder</b>: apply <code>cancoderConfig()</code> to the CANcoder too, nothing else; <b>none</b>: points are relative to A (an arm's to level), so <code>motor.setPosition(0)</code> with it at A.</li>
+      <li>Velocity (shooter): <code>motor.setControl(new VelocityVoltage(PantTesterTuning.M1.SHOOTER_RPS).withSlot(0));</code></li>
+      <li>Untick a value on the left to leave it out of the code. Re-download after every tuning session; the comments say when each value last changed.</li>
+    </ol>
+    <div id="log"></div>
+  </section>
+</main>
+<div id="toast" class="toast"></div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------------------
+// Pure part (parse + generate): no browser APIs, testable in Node.
+// ---------------------------------------------------------------------------
+const KIND_NAME = { setup: "Setup", vel: "Velocity PID (slot 0)", pos: "Position PID (slot 1)", mm: "Motion Magic + points", shooter: "Shooter speed" };
+const MODE_NAMES = ["Duty", "Voltage", "Velocity", "Position", "Shooter", "Points", "Shot"];
+
+function parseExport(text) {
+  const out = { now: null, recs: [], done: false };
+  for (const raw of text.split(/[\r\n]+/)) {
+    const i = raw.indexOf("#X ");
+    if (i < 0) continue;
+    let j;
+    try { j = JSON.parse(raw.slice(i + 3)); } catch (e) { continue; }
+    if (j.k === "now") out.now = j;
+    else if (j.k === "end") out.done = true;
+    else out.recs.push(j);
+  }
+  return out;
+}
+
+// Wall time of a record (ms since epoch) or null: from its own stamp, or from
+// the same power-up as "now" (boot + ms), whose wall time the page knows.
+function recTime(r, now, fetchedAt) {
+  if (!r.seq) return null;
+  if (r.unix) return r.unix * 1000;
+  if (now && r.boot === now.boot) return fetchedAt - (now.ms - r.ms);
+  return null;
+}
+
+// Which records matter: changed since tracking began, or in use on a motor.
+function relevant(r) {
+  if (r.seq > 0) return true;
+  if (r.id < 0) return false;
+  if (r.k === "setup" || r.k === "vel" || r.k === "pos") return true;
+  if (r.k === "mm") return !!r.v.tuned;
+  if (r.k === "shooter") return r.mode === 4;
+  return false;
+}
+
+function fmt(x) {
+  if (typeof x !== "number") return String(x);
+  if (x === 0) return "0";
+  const a = Math.abs(x);
+  let s = a >= 1000 ? x.toFixed(0) : a >= 1 ? +x.toPrecision(4) + "" : +x.toPrecision(3) + "";
+  return s.indexOf(".") < 0 && s.indexOf("e") < 0 ? s : s;
+}
+function jnum(x) {   // Java double literal
+  const s = fmt(x);
+  return /[.e]/.test(s) ? s : s + ".0";
+}
+function pnum(x) {   // positions: 4 decimals, as Java double
+  const s = (Math.round(x * 1e4) / 1e4).toFixed(4).replace(/0+$/, "").replace(/\.$/, ".0");
+  return s === "-0.0" ? "0.0" : s;
+}
+function stampText(t) {
+  if (t === null) return "not recorded";
+  const d = new Date(t), p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function ago(t, nowMs) {
+  if (t === null) return "";
+  const s = Math.max(0, (nowMs - t) / 1000);
+  if (s < 90) return "just now";
+  if (s < 5400) return Math.round(s / 60) + " min ago";
+  if (s < 129600) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " days ago";
+}
+
+function valueList(r) {
+  const v = r.v;
+  switch (r.k) {
+    case "setup": return [["CAN ID", v.dev], ["limit", "±" + fmt(v.limitV) + " V"],
+      ["ratio", fmt(v.ratio) + ((v.stages || []).length ? " (" + v.stages.map(([i, o]) => fmt(i) + ":" + fmt(o)).join(" × ") + ")" : "")],
+      ["", v.inverted ? "CW+" : "CCW+"], ["", v.brake ? "brake" : "coast"]]
+      .concat(v.fb === 1 ? [["CANcoder", v.fbId]] : []).concat(v.stator > 0 ? [["stator", fmt(v.stator) + " A"]] : []);
+    case "vel": case "pos": return ["kP", "kI", "kD", "kS", "kV"].map(k => [k, fmt(v[k])]);
+    case "mm": {
+      const rel = relPoints(v);
+      return [["", v.mech], ["cruise", fmt(v.cruise) + " r/s"], ["accel", fmt(v.accel) + " r/s²"], ["jerk", fmt(v.jerk)],
+              ["kA", fmt(v.kA)], ["kG", fmt(v.kG) + (v.mech === "arm" ? " cos" : "")],
+              ["points", rel.map((p, i) => "ABCD"[i] + " " + pnum(p).replace(/\.0$/, "")).join("  ")]]
+              .concat(refOf(v) === "stop" ? [["zero", "hard stop"]] : refOf(v) === "cancoder" ? [["zero", "CANcoder " + v.ccId]] : [])
+              .concat(v.tuned ? [] : [["", "not tuned"]]);
+    }
+    case "shooter": return [["speed", fmt(v.rps) + " r/s"]];
+  }
+  return [];
+}
+
+// Points for robot code: an arm's relative to level (Arm_Cosine needs 0 =
+// level), anything else relative to point A.
+// Where 0 is in robot code. Hard stop: 0 is already the stop (elevator) or
+// level (arm). CANcoder: its absolute frame (an arm's shifted to level by the
+// magnet offset). No reference: point A (arm: level).
+const refOf = v => v.mech === "spins" ? "none" : (v.ref || "none");   // a spinning mechanism has no zero
+function zeroOf(v) {
+  if (v.mech === "arm") return v.level;
+  return refOf(v) === "stop" || refOf(v) === "cancoder" ? 0 : v.points[0];
+}
+function relPoints(v) {
+  const zero = zeroOf(v);
+  return v.points.map(p => Math.round((p - zero) * 1e4) / 1e4);
+}
+// Gear stages as Java: (60.0 / 12.0) * (36.0 / 18.0), if they make the ratio.
+function stagesExpr(v) {
+  const st = v.stages || [];
+  if (!st.length) return null;
+  const prod = st.reduce((a, [i, o]) => a * o / i, 1);
+  if (Math.abs(prod - v.ratio) > 1e-4 * v.ratio) return null;
+  return st.map(([i, o]) => `(${jnum(o)} / ${jnum(i)})`).join(" * ");
+}
+const wrapHalf = x => { let y = ((x + 0.5) % 1 + 1) % 1 - 0.5; return Math.round(y * 1e5) / 1e5; };
+
+function generateJava(data, picked, fetchedAt) {
+  const { now, recs } = data;
+  const use = recs.filter(r => picked.has(key(r)));
+  const motors = [...new Set(use.map(r => r.m))].sort();
+  const L = [];
+  const gen = stampText(fetchedAt);
+  const imp = new Set(["com.ctre.phoenix6.configs.TalonFXConfiguration"]);
+  L.push("/**",
+    ` * Tuned on a PantTester; exported ${gen}${now ? ` (firmware ${now.fw})` : ""}.`,
+    " *",
+    " * <p>Apply once at startup: {@code motor.getConfigurator().apply(PantTesterTuning.M1.config());}",
+    " * Units: rotations of the mechanism (after SensorToMechanismRatio), volts, amps.",
+    " */",
+    "public final class PantTesterTuning {",
+    "  private PantTesterTuning() {}");
+  for (const m of motors) {
+    const R = k => use.find(r => r.m === m && r.k === k);
+    const setup = R("setup"), vel = R("vel"), pos = R("pos"), mm = R("mm"), sh = R("shooter");
+    const id = (setup && setup.v.dev >= 0) ? setup.v.dev : Math.max(...use.filter(r => r.m === m).map(r => r.id));
+    const when = r => stampText(recTime(r, now, fetchedAt));
+    L.push("", `  /** M${m}: Talon FX (Kraken) on CAN ID ${id}. */`, `  public static final class M${m} {`,
+      `    public static final int CAN_ID = ${id};`);
+    if (sh) L.push("", `    /** Shooter speed, rotations/s (VelocityVoltage, slot 0). Last changed ${when(sh)}. */`,
+      `    public static final double SHOOTER_RPS = ${jnum(sh.v.rps)};`);
+    if (mm) {
+      const v = mm.v, rel = relPoints(v), zero = zeroOf(v);
+      const from = v.mech === "arm" ? "level (arm pointing straight out)"
+        : refOf(v) === "stop" ? "the bottom stop" : refOf(v) === "cancoder" ? "the CANcoder's zero" : "point A";
+      L.push("", `    // Taught points, rotations from ${from}. Last changed ${when(mm)}.`);
+      rel.forEach((p, i) => L.push(`    public static final double POINT_${"ABCD"[i]} = ${pnum(p)};`));
+      if (refOf(v) === "stop") L.push("",
+        "    /** Position at the hard stop: with the mechanism resting there (e.g. at startup), call",
+        "     *  {@code motor.setPosition(HOME_POSITION)}. Every power-up, before any move. */",
+        `    public static final double HOME_POSITION = ${pnum(v.home - zero)};`);
+      if (refOf(v) === "cancoder") {
+        imp.add("com.ctre.phoenix6.configs.CANcoderConfiguration");
+        const off = v.mech === "arm" ? wrapHalf(-v.level * v.ccRatio) : 0;
+        L.push("", `    /** CANcoder ${v.ccId}: apply to it at startup, ${v.mech === "arm" ? "so its 0 is the arm level" : "as on the PantTester"}. */`,
+          `    public static final int CANCODER_ID = ${v.ccId};`,
+          "    public static CANcoderConfiguration cancoderConfig() {",
+          "      var cc = new CANcoderConfiguration();",
+          `      cc.MagnetSensor.MagnetOffset = ${jnum(off)};  // rotations of the CANcoder`,
+          "      return cc;", "    }");
+      }
+    }
+    L.push("", "    public static TalonFXConfiguration config() {", "      var c = new TalonFXConfiguration();");
+    if (setup) {
+      const v = setup.v, ex = stagesExpr(v);
+      imp.add("com.ctre.phoenix6.signals.InvertedValue"); imp.add("com.ctre.phoenix6.signals.NeutralModeValue");
+      L.push("", `      // Setup. Last changed ${when(setup)}`,
+        `      c.MotorOutput.Inverted = InvertedValue.${v.inverted ? "Clockwise_Positive" : "CounterClockwise_Positive"};`,
+        `      c.MotorOutput.NeutralMode = NeutralModeValue.${v.brake ? "Brake" : "Coast"};`,
+        `      c.Voltage.PeakForwardVoltage = ${jnum(v.limitV)};`,
+        `      c.Voltage.PeakReverseVoltage = ${jnum(-v.limitV)};`);
+      if (v.stator > 0) L.push(`      c.CurrentLimits.StatorCurrentLimit = ${jnum(v.stator)};`,
+        "      c.CurrentLimits.StatorCurrentLimitEnable = true;");
+      const total = ex ? `${ex}` : jnum(v.ratio), note = ex ? `  // = ${fmt(v.ratio)} : 1, motor : mechanism` : "";
+      if (v.fb === 1) {
+        imp.add("com.ctre.phoenix6.signals.FeedbackSensorSourceValue");
+        L.push(`      c.Feedback.FeedbackSensorSource = FeedbackSensorSourceValue.RemoteCANcoder;`,
+          `      c.Feedback.FeedbackRemoteSensorID = ${v.fbId};`,
+          `      c.Feedback.SensorToMechanismRatio = ${jnum(v.s2m)};  // CANcoder : mechanism`,
+          `      c.Feedback.RotorToSensorRatio = ${ex ? "(" + ex + ")" : jnum(v.ratio)} / ${jnum(v.s2m)};${note}`);
+      } else L.push(`      c.Feedback.SensorToMechanismRatio = ${total};${note}`);
+    }
+    if (vel) {
+      const v = vel.v;
+      L.push("", `      // Velocity PID, slot 0 (VelocityVoltage). Last changed ${when(vel)}`,
+        `      c.Slot0.kP = ${jnum(v.kP)};`, `      c.Slot0.kI = ${jnum(v.kI)};`, `      c.Slot0.kD = ${jnum(v.kD)};`,
+        `      c.Slot0.kS = ${jnum(v.kS)};`, `      c.Slot0.kV = ${jnum(v.kV)};`);
+    }
+    if (pos || mm) {
+      const p = pos ? pos.v : null, v = mm ? mm.v : null;
+      L.push("", `      // Position PID, slot 1 (PositionVoltage / MotionMagicVoltage).${pos ? " Last changed " + when(pos) : ""}`);
+      if (p) L.push(`      c.Slot1.kP = ${jnum(p.kP)};`, `      c.Slot1.kI = ${jnum(p.kI)};`, `      c.Slot1.kD = ${jnum(p.kD)};`,
+        `      c.Slot1.kS = ${jnum(p.kS)};`, `      c.Slot1.kV = ${jnum(p.kV)};`);
+      if (v) {
+        L.push(`      c.Slot1.kA = ${jnum(v.kA)};`);
+        if (v.mech !== "spins") imp.add("com.ctre.phoenix6.signals.GravityTypeValue");
+        if (v.mech === "elevator") L.push(`      c.Slot1.kG = ${jnum(v.kG)};`, "      c.Slot1.GravityType = GravityTypeValue.Elevator_Static;");
+        if (v.mech === "arm") L.push(`      c.Slot1.kG = ${jnum(v.kG)};  // at level; position 0 = level`,
+          "      c.Slot1.GravityType = GravityTypeValue.Arm_Cosine;");
+        L.push("", `      // Motion Magic profile. Last changed ${when(mm)}${v.tuned ? "" : " (NOT tuned yet: defaults)"}`,
+          `      c.MotionMagic.MotionMagicCruiseVelocity = ${jnum(v.cruise)};`,
+          `      c.MotionMagic.MotionMagicAcceleration = ${jnum(v.accel)};`,
+          `      c.MotionMagic.MotionMagicJerk = ${jnum(v.jerk)};`);
+        if (v.soft) {
+          const z = zeroOf(v);
+          L.push("", "      // Soft limits: the taught points + 5 %. The motor won't drive past them.",
+            "      c.SoftwareLimitSwitch.ForwardSoftLimitEnable = true;",
+            `      c.SoftwareLimitSwitch.ForwardSoftLimitThreshold = ${pnum(v.soft[1] - z)};`,
+            "      c.SoftwareLimitSwitch.ReverseSoftLimitEnable = true;",
+            `      c.SoftwareLimitSwitch.ReverseSoftLimitThreshold = ${pnum(v.soft[0] - z)};`);
+        }
+      }
+    }
+    L.push("      return c;", "    }", "  }");
+  }
+  L.push("}", "");
+  const head = ["package frc.robot;", ""].concat([...imp].sort().map(i => `import ${i};`), [""]);
+  return head.concat(L).join("\n");
+}
+
+function key(r) { return r.m + ":" + r.k; }
+
+if (typeof module !== "undefined") module.exports = { parseExport, generateJava, relevant, recTime, key, relPoints };
+
+// ---------------------------------------------------------------------------
+// Browser part: Web Serial, UI.
+// ---------------------------------------------------------------------------
+if (typeof window !== "undefined") (() => {
+  const $ = id => document.getElementById(id);
+  let port = null, data = null, fetchedAt = 0, picked = new Set(), busy = false, java = "";
+
+  const log = s => { $("log").textContent = (s + "\n" + $("log").textContent).slice(0, 2000); };
+  const status = (text, cls) => { const e = $("status"); e.textContent = text; e.className = "chip " + (cls || ""); };
+  const toast = s => { const t = $("toast"); t.textContent = s; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 1800); };
+
+  if (!("serial" in navigator)) {
+    $("heroText").textContent = "This browser has no Web Serial. Open this page in Chrome or Edge.";
+    $("connect").disabled = true;
+  }
+
+  async function fetchFrom(p) {
+    if (busy) return;
+    busy = true;
+    status("reading…");
+    try {
+      await p.open({ baudRate: 115200 });
+      const enc = new TextEncoder(), dec = new TextDecoder();
+      const writer = p.writable.getWriter();
+      const reader = p.readable.getReader();
+      let text = "", got = null;
+      const readUntil = async (ms) => {
+        const end = Date.now() + ms;
+        while (Date.now() < end) {
+          const t = new Promise(r => setTimeout(() => r({ timeout: true }), Math.max(10, end - Date.now())));
+          const res = await Promise.race([reader.read(), t]);
+          if (res.timeout) break;
+          if (res.done) break;
+          text += dec.decode(res.value);
+          const parsed = parseExport(text);
+          if (parsed.done) return parsed;
+        }
+        return null;
+      };
+      // Opening the port can reset the board: give it time, then ask (3 tries).
+      for (let attempt = 0; attempt < 4 && !got; attempt++) {
+        if (attempt) await readUntil(attempt === 1 ? 2500 : 1200);
+        text = "";
+        await writer.write(enc.encode(`!time ${Math.floor(Date.now() / 1000)}\r!export\r`));
+        got = await readUntil(1500);
+      }
+      reader.releaseLock(); writer.releaseLock();
+      await p.close();
+      if (!got) throw new Error("no answer (is it a PantTester with export firmware?)");
+      data = got; fetchedAt = Date.now();
+      picked = new Set(data.recs.filter(relevant).map(key));
+      render();
+      status("read " + new Date(fetchedAt).toLocaleTimeString(), "ok");
+      $("fw").hidden = false; $("fw").textContent = "fw " + (data.now ? data.now.fw : "?");
+      $("refresh").disabled = false;
+      toast("Tuned values loaded");
+      document.title = "✔ PantTester values loaded";
+    } catch (e) {
+      status("error", "bad");
+      log(String(e && e.message || e));
+      try { await p.close(); } catch (_) {}
+    } finally { busy = false; }
+  }
+
+  function render() {
+    const nowMs = Date.now();
+    const recs = data.recs.filter(relevant)
+      .map(r => ({ r, t: recTime(r, data.now, fetchedAt) }))
+      .sort((a, b) => (b.r.seq - a.r.seq) || (a.r.m - b.r.m));
+    const box = $("records");
+    box.innerHTML = "";
+    if (!recs.length) box.innerHTML = '<div class="empty">No tuned values on this PantTester yet.</div>';
+    for (const { r, t } of recs) {
+      const el = document.createElement("label");
+      el.className = "rec" + (r.seq ? "" : " old");
+      const cb = document.createElement("input");
+      cb.type = "checkbox"; cb.checked = picked.has(key(r));
+      cb.onchange = () => { cb.checked ? picked.add(key(r)) : picked.delete(key(r)); renderCode(); };
+      const what = document.createElement("div");
+      what.className = "what";
+      what.innerHTML = `<span class="m">M${r.m}</span>${KIND_NAME[r.k] || r.k}` +
+        `<span style="color:var(--dim);font-weight:400"> &middot; CAN ${r.id >= 0 ? r.id : "?"}</span>`;
+      const when = document.createElement("div");
+      when.className = "when";
+      when.innerHTML = t === null ? "time not recorded" : `<b>${stampText(t)}</b><br>${ago(t, nowMs)}`;
+      const vals = document.createElement("div");
+      vals.className = "vals";
+      vals.innerHTML = valueList(r).map(([k, v]) => `<span>${k ? "<i>" + k + "</i> " : ""}${v}</span>`).join("");
+      el.append(cb, what, when, vals);
+      box.append(el);
+    }
+    renderCode();
+  }
+
+  function renderCode() {
+    java = generateJava(data, picked, fetchedAt);
+    const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    $("code").innerHTML = esc(java)
+      .replace(/(\/\/[^\n]*|\/\*\*[\s\S]*?\*\/)/g, '<span class="c">$1</span>')
+      .replace(/\b(package|import|public|private|static|final|class|return|var|double|int)\b(?![^<]*<\/span>)/g, '<span class="k">$1</span>');
+    for (const b of ["copy", "download", "json"]) $(b).disabled = false;
+  }
+
+  $("connect").onclick = async () => {
+    try {
+      const p = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
+      port = p; await fetchFrom(p);
+    } catch (e) { log(String(e && e.message || e)); }
+  };
+  $("refresh").onclick = () => port && fetchFrom(port);
+  $("copy").onclick = async () => { await navigator.clipboard.writeText(java); toast("Copied: paste into PantTesterTuning.java"); };
+  const save = (name, text, type) => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type }));
+    a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  $("download").onclick = () => save("PantTesterTuning.java", java, "text/x-java");
+  $("json").onclick = () => save("panttester-values.json", JSON.stringify({ fetchedAt: new Date(fetchedAt).toISOString(), ...data }, null, 2), "application/json");
+
+  // Testing without a PantTester: ptLoadText(<text of an !export>) in the console.
+  window.ptLoadText = (t) => {
+    data = parseExport(t); fetchedAt = Date.now();
+    picked = new Set(data.recs.filter(relevant).map(key));
+    render(); status("loaded from text", "ok");
+  };
+
+  if ("serial" in navigator) {
+    // Plugged in (a port this page was allowed before): fetch on its own.
+    navigator.serial.addEventListener("connect", e => { port = e.target; setTimeout(() => fetchFrom(port), 1500); });
+    navigator.serial.addEventListener("disconnect", () => status("unplugged"));
+    navigator.serial.getPorts().then(ps => { if (ps.length) { port = ps[0]; fetchFrom(port); } });
+  }
+})();
+</script>
+</body>
+</html>

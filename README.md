@@ -48,6 +48,23 @@ If a new board's OLED stays blank and the serial log repeats `invalid header: 0x
 
 The OLED can be unplugged and plugged back in while the board is running. The firmware notices within about a tenth of a second and sets the screen up again.
 
+## CAN firmware: a handheld tuner for Krakens (work in progress)
+
+[`5026_3_MotorTester_CAN/`](5026_3_MotorTester_CAN) is a second sketch for a CAN version of the board. It drives Kraken / Talon FX motors over CAN with no roboRIO or laptop, and works like a small Phoenix Tuner:
+
+- Duty, voltage, velocity and position control, plus shooter and shot-profile modes
+- Gains editing, with exact number entry for gains and gear ratios (entered as tooth stages)
+- Auto-tune of kS/kV/kA/kG, and a Motion Magic tune wizard with safe bring-up: soft limits, a following-error watchdog, and gentle low-current first moves
+- Arm gravity compensation, zeroed from a hard stop or a remote CANcoder
+- Device tools: blink, change CAN ID, factory reset, and a robot CAN-bus check
+- An export to robot code: open [`tools/PantTester-export.html`](tools/PantTester-export.html) in Chrome or Edge, plug the PantTester in over USB, and it writes a Phoenix 6 `TalonFXConfiguration` Java file
+
+It speaks the 2025 and 2026 Talon FX firmware protocols directly. Phoenix isn't involved, and the motor firmware doesn't need updating. Motion Magic has only been tested on 2026 firmware so far.
+
+Hardware: IO21 = CAN TX and IO20 = CAN RX into an SN65HVD230 transceiver, in place of the M1/M2 PWM outputs. Build it the same way as the PWM sketch (same core, board settings and libraries). It doesn't use Wi-Fi.
+
+Known board issue: the ESP32-C3 prints its boot log on IO21, which knocks Talons off the bus at power-up. The firmware wakes them up again, and the next board revision moves CAN TX to another pin.
+
 ## First-time calibration
 
 Hold the thumbstick button down while you power the board on.
