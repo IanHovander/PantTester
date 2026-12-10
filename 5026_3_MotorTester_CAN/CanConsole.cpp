@@ -175,8 +175,8 @@ namespace {
     if (!strcmp(c, "el") && argc >= 2) {   // !el DEV: current / voltage / temps / faults
       Kraken::Elec e;
       if (!Can::deviceElec(atoi(argv[1]), e)) { fail(); return; }
-      infoLine("stator %.2f A supply %.2f A %.3f V torque %.2f A temp %d/%d/%d C faults %08lX sticky %08lX age %lu/%lu ms",
-               e.statorA, e.supplyA, e.supplyV, e.torqueA, e.tempDev, e.tempProc, e.tempAnc,
+      infoLine("stator %.2f A supply %.2f A %.3f V torque %.2f A out %.3f duty %.2f V temp %d/%d/%d C faults %08lX sticky %08lX age %lu/%lu ms",
+               e.statorA, e.supplyA, e.supplyV, e.torqueA, e.duty, e.motorV, e.tempDev, e.tempProc, e.tempAnc,
                (unsigned long)e.faults, (unsigned long)e.sticky,
                (unsigned long)(e.elecMs ? millis() - e.elecMs : 0), (unsigned long)(e.faultMs ? millis() - e.faultMs : 0));
       ok(); return;

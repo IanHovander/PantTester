@@ -15,8 +15,17 @@ using namespace TunerUi;
 namespace {
   const char *const MODE_NAMES[Tuner::MODE_COUNT] = {"Duty", "Voltage", "Velocity", "Position", "Shooter", "Points", "Shot"};
   const char *const GAIN_NAMES[Tuner::GAIN_COUNT] = {"kP", "kI", "kD", "kS", "kV"};
-  const char *const ITEM_NAMES[] = {"Duty cycle", "Voltage", "Velocity", "Position", "Shooter", "Points",
-                                    "Shot", "PID gains", "Auto-tune", "Setup", "Motors"};
+  // Plain names first; the real term (what robot code calls it) small at the right.
+  const char *const ITEM_NAMES[] = {"Power", "Voltage", "Steady speed", "Position", "Shooter", "Go to a spot",
+                                    "Shot", "Gains", "Auto-tune", "Setup", "Motors"};
+  const char *const ITEM_TERM[] = {"duty", "", "velocity", "", "", "Motion Magic",
+                                   "", "PID", "", "", "CAN"};
+  // Carousel order = the learning route: spin, steady speed, go to a spot,
+  // then robot-ready (setup, auto-tune, gains), then the specials.
+  const uint8_t ORDER[] = {Tuner::DUTY, Tuner::VOLTAGE, Tuner::VELOCITY, Tuner::AB, Tuner::POSITION,
+                           Tuner::IT_SETUP, Tuner::IT_AUTO, Tuner::IT_PID, Tuner::SHOOTER, Tuner::SHOT,
+                           Tuner::IT_CAN};
+  static_assert(sizeof(ORDER) == Tuner::ITEM_COUNT, "every item once");
 
   // Per-mode target step, fast step (after holding a while) and limit.
   struct TargetSpec { float step, fastStep, limit; };
@@ -99,6 +108,7 @@ void Tuner::load() {
     if (q.n < 2 || q.n > 4 || q.mech > 2) q = PointCfg();
   }
   _exportSeq = p.getUInt("eseq", 0);
+  _seen = p.getUShort("seen", 0);
   loadStamps(p);
   if (p.getBytesLength("shot") == sizeof(ShotCfg)) p.getBytes("shot", &_shot, sizeof(ShotCfg));
   if (_shot.tmpl > 2 || _shot.roles > 5 || !(_shot.feedS > 0)) _shot = ShotCfg();
@@ -124,6 +134,7 @@ void Tuner::save() {
     p.putBytes(key, &_gear[m], sizeof(GearCfg));
   }
   p.putUInt("eseq", _exportSeq);
+  p.putUShort("seen", _seen);
   saveStamps(p);
   p.putBytes("shot", &_shot, sizeof(ShotCfg));
   p.end();
@@ -211,6 +222,7 @@ void Tuner::drive() {
   }
   if (_page == SHOTP) { shotDrive(); return; }
   if (_page == PTS) { pointsDrive(); return; }
+  if (_page == LEARN) { learnDrive(); return; }
   if (_page == GUIDE || _page == AUTO) { Can::setTestControl(_slot, _gCtl, _gCmd, _gPid, RUN_REFRESH_MS); return; }
   const MotorCfg &c = _cfg[_slot];
   if (c.mode == SHOOTER) {
@@ -368,8 +380,7 @@ void Tuner::step() {
     _slot = (uint8_t)_s.motor;
     _page = HOME;
     _row = ROW_TARGET;
-    _car.n = ITEM_COUNT;
-    _car.jump(_cfg[_slot].mode < MODE_COUNT ? _cfg[_slot].mode : 0);
+    jumpToItem(_cfg[_slot].mode < MODE_COUNT ? _cfg[_slot].mode : 0);
     _runArmed = false;
     _lastUD = _lastLR = true;     // stick must return to neutral first
     _running = false;
@@ -379,8 +390,7 @@ void Tuner::step() {
   if (_devHome) {                 // dev/test: known starting screen
     closeRobot();
     _page = HOME; _running = false; _runArmed = false; _lastUD = _lastLR = true;
-    _car.n = ITEM_COUNT;
-    _car.jump(_devHome - 1 < ITEM_COUNT ? _devHome - 1 : 0);
+    jumpToItem(_devHome - 1 < ITEM_COUNT ? _devHome - 1 : 0);
     _devHome = 0;
     return;
   }
@@ -392,6 +402,7 @@ void Tuner::step() {
     _lastUD = _lastLR = true;
     _clickPendMs = 0;
     if (_page == QR) { _page = _qrBack; return; }
+    if (_page == LEARN) { closeLearn(false); return; }
     if (_page == NEWM) { if (_nmDev >= 0) _nmIgnore |= 1ULL << _nmDev; closeNewMotor(); return; }
     if (_page == BUS) { openMotors(); return; }
     if (_page == ROBOT) { closeRobot(); _page = BUS; return; }
@@ -419,7 +430,7 @@ void Tuner::step() {
   const uint32_t nowMs = millis();
   _click = false;
   if (_j.shortClick()) {
-    if (_clickPendMs && nowMs - _clickPendMs <= DBL_MS) { _clickPendMs = 0; openQr(); }
+    if (_clickPendMs && nowMs - _clickPendMs <= DBL_MS) { _clickPendMs = 0; learnFromPage(); }
     else _clickPendMs = nowMs ? nowMs : 1;
   } else if (_clickPendMs && nowMs - _clickPendMs > DBL_MS) {
     _clickPendMs = 0;
@@ -445,6 +456,7 @@ void Tuner::step() {
     case RUNP:   stepRun(d); break;
     case NEWM:   stepNewMotor(d); break;
     case MOTORS: stepMotors(d); break;
+    case LEARN:  stepLearn(d); break;
   }
 
   // Stopping a move must stop the mechanism: releasing Run disables the motor
@@ -480,10 +492,29 @@ void Tuner::stepHome(const JoyDirs &d) {
     _s.motor = (UiMotor)_slot;
   }
   if (!clicked()) return;
+  const int it = curItem();
+  _lastUD = _lastLR = true;
+  if (!(_seen & (1u << it))) {          // first time: mark it, and explain it first
+    _seen |= 1u << it; markDirty();
+    if (learnHas(it)) { openLearn(it, true); return; }
+  }
+  openItem(it);
+}
 
+int Tuner::curItem() const { return ORDER[_car.sel % ITEM_COUNT]; }
+
+void Tuner::jumpToItem(int it) {
+  _car.n = ITEM_COUNT;
+  for (int i = 0; i < ITEM_COUNT; i++) if (ORDER[i] == it) { _car.jump(i); return; }
+  _car.jump(0);
+}
+
+void Tuner::openItem(int it) {
   MotorCfg &c = _cfg[_slot];
-  const int it = _car.sel;
+  const int dev = Can::slotDeviceId(_slot);
   char buf[24];
+  _page = HOME;
+  jumpToItem(it);
   if (it < MODE_COUNT) {
     if (c.mode != it) { c.mode = (uint8_t)it; markDirty(); }
     _lastUD = _lastLR = true;
@@ -648,7 +679,7 @@ void Tuner::stepDevice(const JoyDirs &d) {
       if (slot < 0) { message("Give it a slot first"); break; }
       _slot = (uint8_t)slot; _s.motor = (UiMotor)slot;
       _page = HOME; _row = ROW_TARGET; _runArmed = false;
-      _car.jump(_cfg[_slot].mode);
+      jumpToItem(_cfg[_slot].mode);
       break;
     case 1: {
       if (_newId == dev) { message("Already that ID"); break; }
@@ -767,11 +798,12 @@ void Tuner::drawHeader(U8G2 &d) {
   if (_page == PTS) { pointsHeader(d); return; }
   if (_page == NUM) { numHeader(d); return; }
   if (_page == GEAR) { gearHeader(d); return; }
+  if (_page == LEARN) { learnHeader(d); return; }
   if (_page == HOME || _page == RUNP) {
     const int dv = Can::slotDeviceId(_slot);
     if (_page == HOME) {
-      if (dv >= 0) snprintf(buf, sizeof(buf), "#%d", dv); else snprintf(buf, sizeof(buf), "none");
-      gfxHeader(d, ITEM_NAMES[_car.sel], buf);
+      const int it = curItem();
+      gfxHeader(d, ITEM_NAMES[it], dv >= 0 ? "" : "none");
     } else {
       const MotorCfg &c = _cfg[_slot];
       buf[0] = 0;
@@ -870,6 +902,7 @@ void Tuner::draw(U8G2 &d) {
     case SHOTP:  drawShot(d); break;
     case RUNP:   drawRun(d); break;
     case MOTORS: drawMotors(d); break;
+    case LEARN:  drawLearn(d); break;
   }
   d.setDrawColor(1);
   d.sendBuffer();
@@ -903,10 +936,20 @@ void Tuner::gfxHeader(U8G2 &d, const char *title, const char *right) {
 
 void Tuner::drawHome(U8G2 &d) {
   _car.n = ITEM_COUNT;
+  _car.map = ORDER;
+  _car.mark = ~(uint32_t)_seen & ((1UL << ITEM_COUNT) - 1);
   _car.tick(millis());
   TunerGfx::bodyClip(d);
   _car.draw(d);
-  TunerGfx::drawDots(d, ITEM_COUNT, _car.sel);
+  // Under the ring: the real term robot code uses ("velocity"), else the dots.
+  const char *term = ITEM_TERM[curItem()];
+  if (term[0] && !_car.animating()) {
+    d.setFont(silom_8px);
+    char b[20];
+    snprintf(b, sizeof(b), "= %s", term);
+    d.drawStr((128 - d.getStrWidth(b)) / 2, 63, b);
+    d.setFont(FONTS[s_font]);
+  } else TunerGfx::drawDots(d, ITEM_COUNT, _car.sel);
   d.setMaxClipWindow();
 }
 

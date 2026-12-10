@@ -205,6 +205,9 @@ void Tuner::exportAll() {
 bool Tuner::consoleCmd(int argc, char **argv) {
   if (!strcmp(argv[0], "export")) { exportAll(); message("Sent to laptop", 2500); return true; }
   if (!strcmp(argv[0], "time") && argc >= 2) { setClock((uint32_t)strtoul(argv[1], nullptr, 10)); return true; }
+  if (!strcmp(argv[0], "seen") && argc >= 2) {   // seen MASK: which tools count as opened (0 = all new)
+    _seen = (uint16_t)strtoul(argv[1], nullptr, 0); markDirty(); return true;
+  }
   return false;
 }
 

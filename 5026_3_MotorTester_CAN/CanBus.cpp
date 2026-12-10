@@ -387,7 +387,12 @@ namespace {
         if (f.len == 8 && s_talonProto[dev] == Kraken::Proto::Y2026) {
           Kraken::Elec &e = s_elec[dev];
           if (api == Kraken::API_STATUS_ELEC_2026) { Kraken::decodeElec(f.data, e); e.elecMs = now | 1; }
-          else if (api == Kraken::API_STATUS_TORQUE_2026) e.torqueA = Kraken::decodeTorque(f.data);
+          else if (api == Kraken::API_STATUS_TORQUE_2026) {
+            e.torqueA = Kraken::decodeTorque(f.data);
+            e.duty = Kraken::decodeDuty(f.data);
+            e.motorV = Kraken::decodeMotorV(f.data);
+            e.outMs = millis() ? millis() : 1;
+          }
           else if (api == Kraken::API_STATUS_FAULT_2026) {
             const uint64_t v = Kraken::get64(f.data, 8);
             e.faults = (uint32_t)v; e.sticky = (uint32_t)(v >> 32);
@@ -967,7 +972,8 @@ bool deviceElec(int devId, Kraken::Elec &e) {
   const uint32_t now = millis();
   if (e.elecMs && now - e.elecMs > 1500) e.elecMs = 0;     // stale
   if (e.faultMs && now - e.faultMs > 1500) e.faultMs = 0;
-  return e.elecMs || e.faultMs;
+  if (e.outMs && now - e.outMs > 300) e.outMs = 0;
+  return e.elecMs || e.faultMs || e.outMs;
 }
 bool slotElec(uint8_t slot, Kraken::Elec &e) { return deviceElec(slotDeviceId(slot), e); }
 

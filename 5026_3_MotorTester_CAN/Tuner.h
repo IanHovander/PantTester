@@ -74,12 +74,14 @@ public:
 
   enum Mode : uint8_t { DUTY = 0, VOLTAGE, VELOCITY, POSITION, SHOOTER, AB, SHOT, MODE_COUNT };
   static constexpr int BASIC_MODES = 4;  // modes with a plain target value
+  // Home carousel items: the modes, then PID, Auto-tune, Setup, CAN bus
+  enum Item : uint8_t { IT_PID = MODE_COUNT, IT_AUTO, IT_SETUP, IT_CAN, ITEM_COUNT };
   static constexpr int GAIN_COUNT = 5;   // kP kI kD kS kV
   enum GuideStep : uint8_t { G_ID = 0, G_RESET, G_LIMIT, G_RATIO, G_CHECK, G_ZERO, G_DIR,
                              G_SOFT, G_KS, G_KV, G_KP, G_DONE, G_COUNT };
 
 private:
-  enum Page : uint8_t { HOME, GAINS, BUS, DEVICE, SETUP, GUIDE, SHOOT, ABPAGE, AUTO, QR, ROBOT, SHOTP, RUNP, NEWM, MOTORS, PTS, NUM, GEAR };
+  enum Page : uint8_t { HOME, GAINS, BUS, DEVICE, SETUP, GUIDE, SHOOT, ABPAGE, AUTO, QR, ROBOT, SHOTP, RUNP, NEWM, MOTORS, PTS, NUM, GEAR, LEARN };
   enum HomeRow : uint8_t { ROW_TARGET = 0, ROW_MODE, ROW_GAINS, ROW_TOOLS, HOME_ROWS };
 
   // The motor's own settings (read from it, cached per slot).
@@ -190,8 +192,29 @@ private:
   uint32_t _udNextMs = 0;
   uint8_t  _gainSlot = 0;         // PID slot the gains page edits (0 velocity, 1 position)
   // Home = 3D icon carousel (TunerGfx.h): modes, then PID, Auto-tune, Setup, CAN bus
-  enum Item : uint8_t { IT_PID = MODE_COUNT, IT_AUTO, IT_SETUP, IT_CAN, ITEM_COUNT };
   TunerGfx::Carousel _car;
+  uint16_t _seen = 0;             // items opened at least once (no "new" dot); saved
+  int  curItem() const;           // the item at the carousel's front
+  void jumpToItem(int it);
+  void openItem(int it);          // what a click on a carousel item does
+  // Explainer cards (TunerLearn.cpp): 2-4 tiny cards per tool, the last a video QR
+  uint8_t  _lnItem = 0, _lnCard = 0;
+  bool     _lnFirst = false;      // first open: the tool itself opens after the cards
+  Page     _lnBack = HOME;
+  bool     _lnArmed = false;      // ^ released since the cards opened
+  bool     _lnHoldOn = false;     // spring card: holding _lnHold
+  float    _lnHold = 0;
+  float    _lnPushRef = 0, _lnSpdRef = 0;   // free-spin push and speed (bar scales)
+  uint32_t _lnT0 = 0;             // this run's start
+  bool learnHas(int item) const;
+  void openLearn(int item, bool first);
+  void closeLearn(bool toTool);
+  void stepLearn(const JoyDirs &d);
+  void drawLearn(U8G2 &d);
+  void learnHeader(U8G2 &d);
+  void learnFromPage();           // double click: this page's cards, else its QR
+  void learnDrive();              // the cards' run: capped, the stick sets Power / Voltage
+  float    _lnCmd = 0;            // stick-set command (Power / Voltage cards)
   void gfxHeader(U8G2 &d, const char *title, const char *right);
   void emptyMsg(char *buf, size_t n) const;
   void stepRun(const JoyDirs &d);
@@ -313,6 +336,7 @@ private:
   // Motor slots (TunerMotors.cpp): new-motor popup and the Motors page
   uint64_t _nmIgnore = 0;         // skipped this session
   int8_t   _nmDev = -1;
+  uint32_t _nmAutoMs = 0;         // auto-assigned: banner shown since (0 = picker)
   uint8_t  _nmSel = 0, _moSel = 0;
   bool     _nmWasOpen = false;
   Page     _nmBack = HOME;
@@ -426,6 +450,8 @@ private:
   void shotHeader(U8G2 &d);
   void drawShot(U8G2 &d);
   void openQr();
+  bool qrPrepare(const char *slug);          // encode team5026.com/go/<slug>
+  void drawQrCode(U8G2 &d, int x0);          // the prepared code, in the blue band
   void stepQr();
   void drawQr(U8G2 &d);
   void openAuto();

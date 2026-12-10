@@ -94,10 +94,22 @@ void Tuner::newMotorCheck() {
   for (int i = 0; i < 3 && sel < 0; i++) if (!Can::devicePresent(Can::slotAssignedId(i))) sel = i;
   if (sel < 0) sel = h >= 0 ? h : 0;
   _nmSel = (uint8_t)sel;
+  // A free slot: take it at once and just say so for a moment (click = move
+  // it). Only a full house asks first.
+  _nmAutoMs = 0;
+  if (Can::slotAssignedId(sel) < 0) {
+    Can::pinSlot(_nmSel, _nmDev);
+    for (int p = 0; p < 2; p++) _gainsDev[_nmSel][p] = -1;
+    _setup[_nmSel].dev = _setup[_nmSel].tried = -1;
+    _slot = _nmSel;
+    _s.motor = (UiMotor)_nmSel;
+    _nmAutoMs = now ? now : 1;
+  }
 }
 
 void Tuner::closeNewMotor() {
   _nmDev = -1;
+  _nmAutoMs = 0;
   if (!_nmWasOpen) { _s.tunerOpen = false; _s.tunerRun = false; _wasOpen = false; save(); }
   else _page = (_nmBack == NEWM) ? HOME : _nmBack;
 }
@@ -109,6 +121,11 @@ void Tuner::stepNewMotor(const JoyDirs &d) {
   int e = lrEdge(d);
   if (e) { int s = _nmSel + e; _nmSel = (uint8_t)(s < 0 ? 0 : s > 3 ? 3 : s); }
   if (!_nmBlinkMs || now - _nmBlinkMs > BLINK_EVERY_MS) { _nmBlinkMs = now ? now : 1; Can::blink(_nmDev); }
+  if (_nmAutoMs) {                    // banner: click = choose another slot
+    if (clicked()) { _nmAutoMs = 0; return; }
+    if (now - _nmAutoMs > 2500) closeNewMotor();
+    return;
+  }
   if (!clicked()) return;
   if (_nmSel == 3) { _nmIgnore |= 1ULL << _nmDev; closeNewMotor(); return; }
   char b[22];
@@ -131,17 +148,22 @@ void Tuner::drawNewMotor(U8G2 &d) {
   d.setDrawColor(0);
   d.drawBox(3, 6, 9, 3); d.drawBox(6, 3, 3, 9);
   d.setDrawColor(1);
-  if (h >= 0 && Can::slotAssignedId(h) >= 0 && Can::slotAssignedId(h) != _nmDev)
+  if (_nmAutoMs) snprintf(b, sizeof(b), "Motor #%d is M%d", _nmDev, _nmSel + 1);
+  else if (h >= 0 && Can::slotAssignedId(h) >= 0 && Can::slotAssignedId(h) != _nmDev)
     snprintf(b, sizeof(b), "#%d back, M%d taken", _nmDev, h + 1);
   else if (h >= 0) snprintf(b, sizeof(b), "Motor #%d is back", _nmDev);
   else snprintf(b, sizeof(b), "New motor #%d", _nmDev);
   d.drawStr(19, 11, b);
-  if (h < 0) drawRight(d, 127, 11, "slot?");
+  if (h < 0 && !_nmAutoMs) drawRight(d, 127, 11, "slot?");
 
   const bool blinkLit = ((millis() - _nmBlinkMs) % BLINK_EVERY_MS) < 900;
   for (int i = 0; i < 4; i++) {
     const bool sel = i == _nmSel;
-    if (i == 3) {
+    if (i == 3 && _nmAutoMs) {       // banner: where the Skip card was, how to move it
+      card(d, i, "Click", "", false);
+      d.drawStr(96 + (31 - d.getStrWidth("to")) / 2, 42, "to");
+      d.drawStr(96 + (31 - d.getStrWidth("move")) / 2, 53, "move");
+    } else if (i == 3) {
       card(d, i, "Skip", "later", sel);
       const int cx = 3 * 32 + 15, cy = 38;
       d.drawLine(cx - 5, cy - 5, cx + 5, cy + 5); d.drawLine(cx - 5, cy + 5, cx + 5, cy - 5);
