@@ -105,7 +105,8 @@ void setMotorDemand(uint8_t slot, float duty, bool brake);
 void setTestDemand(uint8_t slot, float duty, uint32_t holdMs);
 
 // PC/test control in any mode (same deadman rules as setTestDemand).
-enum class Ctl : uint8_t { Duty, Voltage, Velocity, Position, MotionMagic };
+enum class Ctl : uint8_t { Duty, Voltage, Velocity, Position, MotionMagic, MMVelocity };
+// MMVelocity: value = rot/s, vel = ramp acceleration rot/s^2 (2026; 2025 gets plain Velocity).
 // vel: Position only, the setpoint's velocity (rot/s) for the feedforward.
 // ff:  extra feedforward volts (2026 Velocity / Position / MotionMagic), e.g.
 //      gravity worked out by the PantTester. MotionMagic is 2026-only: on a
@@ -160,6 +161,13 @@ int setPosition(uint8_t slot, float rotations);
 int  slotDeviceId(uint8_t slot);    // device on the slot if on the bus now, else -1
 // Rotor velocity (rot/s) from the same status frame as the position.
 float slotVelocity(uint8_t slot);
+// Current, supply voltage, temperatures and fault bits (2026 firmware only;
+// false if none heard in the last 1.5 s). elecMs/faultMs = 0 when stale.
+bool slotElec(uint8_t slot, Kraken::Elec &e);
+bool deviceElec(int devId, Kraken::Elec &e);
+// Ask the Talon on `slot` to send its current/temp frame every elecMs and its
+// fault frame every faultMs (not saved in the motor). 2026 firmware only.
+int  setStatusRates(uint8_t slot, uint16_t elecMs, uint16_t faultMs);
 
 // Slot assignment: each slot (M1-M3) means one CAN ID, chosen by the user
 // (new-motor popup, CAN bus page) and saved in flash; no auto-filling.

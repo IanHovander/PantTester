@@ -139,6 +139,22 @@ constexpr uint32_t LOCAL_CMD_ID = 0x1F5A7E00;
 // Set rotor position   0x3E0 (float rot)             0x3F8
 // Enable frame d0      0x34 | enabled                0x32 | enabled
 //
+// Electrical / fault status (Y2026 only; phoenix_status_capture.py 12-09,
+// can-bringup/status_decode.py, exact against Phoenix 6 26.3.1):
+//   0x0B5 (default 4 Hz)  stator current s15@0 x0.02 A, supply current
+//                         s15@15 x0.02 A, supply voltage u10@30 x0.025 + 4 V,
+//                         device temp u8@40, processor temp u8@48,
+//                         ancillary temp u8@56 (deg C)
+//   0x0B1 (100 Hz)        torque current s16@48 x0.01 A
+//   0x11D (~5 Hz)         fault field u32@0, sticky fault field u32@32.
+//                         Bits seen: 8 supply current limit, 9 stator current
+//                         limit, 11 remote sensor invalid (CANcoder missing),
+//                         14 forward soft limit, 15 reverse soft limit,
+//                         23 bridge brownout. Others not identified yet.
+//   Status period codes for 0x3DF: 0x41 = 0x0B1, 0x45 = 0x0B5, 0x47 = 0x0B7,
+//   0x48 = 0x0B8, 0xAD = 0x11D. Not saved: back to the defaults when the
+//   motor powers up. 0x7AA (int 0) = clear sticky faults.
+//
 // The Talon drops to neutral if control frames stop (Phoenix sends ~100 Hz).
 //
 // Config writes (gains, set position): ISO-TP on API 0x1F0 (request) /
@@ -253,6 +269,8 @@ namespace Cfg {
   constexpr uint16_t REV_SOFT_EN     = 0x795;
   constexpr uint16_t FWD_SOFT_TH     = 0x796;
   constexpr uint16_t REV_SOFT_TH     = 0x797;
+  constexpr uint16_t STATUS_PERIOD   = 0x3DF;   // int: u16 frame code | u16 period ms << 16
+  constexpr uint16_t CLEAR_STICKY    = 0x7AA;   // int 0
 }
 
 // Service requests on the config channel (payloads, see header comment).
@@ -377,6 +395,21 @@ inline void buildMotionMagic(uint8_t dev, float rot, uint8_t pidSlot,
   put64(data, pack26((int32_t)(rot * 2048.0f), pidSlot, false));
 }
 
+// MotionMagicVelocityVoltage (2026 only): ramp to rps at accel rot/s^2 (in
+// the request: 14 bits at bit 37, x4, kept under 2048 rot/s^2; 0 would mean the MotionMagicAcceleration
+// config), on the slot's velocity gains. Jerk comes from the MM jerk config.
+constexpr uint16_t API_MM_VELOCITY_2026 = 0x082;
+inline void buildMMVelocity(uint8_t dev, float rps, float accel, uint8_t pidSlot,
+                            uint32_t &id, uint8_t &len, uint8_t data[8]) {
+  if (rps > 512.0f) rps = 512.0f;
+  if (rps < -512.0f) rps = -512.0f;
+  int32_t a = (int32_t)lroundf(fabsf(accel) * 4.0f);
+  if (a < 1) a = 1;
+  if (a > 0x1FFF) a = 0x1FFF;     // 16000 (4000 rot/s^2) was refused: likely signed 14 bits
+  id = ctlId(Proto::Y2026, API_MM_VELOCITY_2026, dev); len = 8;
+  put64(data, pack26((int32_t)(rps * 2048.0f), pidSlot, false) | ((uint64_t)a << 37));
+}
+
 // Arbitrary feedforward volts (2026 Velocity / Position / Motion Magic
 // frames): signed 13 bits at bit 51, 0.02 V per count (+-81.9 V).
 inline void addFeedForward(uint8_t data[8], float volts) {
@@ -405,6 +438,41 @@ inline float decodeVelocity(const uint8_t d[8], uint8_t len) {
   int32_t v = (raw & 0x100000u) ? (int32_t)raw - (1 << 21) : (int32_t)raw;
   return v / 2048.0f;
 }
+
+// Electrical / fault status (Y2026, see header).
+constexpr uint16_t API_STATUS_ELEC_2026   = 0x0B5;
+constexpr uint16_t API_STATUS_TORQUE_2026 = 0x0B1;
+constexpr uint16_t API_STATUS_FAULT_2026  = 0x11D;
+constexpr uint8_t  PERIOD_CODE_ELEC  = 0x45;
+constexpr uint8_t  PERIOD_CODE_FAULT = 0xAD;
+namespace Fault {
+  constexpr uint32_t SUPPLY_LIMIT  = 1u << 8;
+  constexpr uint32_t STATOR_LIMIT  = 1u << 9;
+  constexpr uint32_t REMOTE_SENSOR = 1u << 11;
+  constexpr uint32_t FWD_SOFT      = 1u << 14;
+  constexpr uint32_t REV_SOFT      = 1u << 15;
+  constexpr uint32_t BROWNOUT      = 1u << 23;
+  // Expected while limiting: not worth a message.
+  constexpr uint32_t QUIET = SUPPLY_LIMIT | STATOR_LIMIT | FWD_SOFT | REV_SOFT;
+}
+inline int32_t sbits(uint64_t v, int start, int width) {
+  uint32_t u = (uint32_t)((v >> start) & ((1ULL << width) - 1));
+  return (u >> (width - 1)) ? (int32_t)u - (int32_t)(1u << width) : (int32_t)u;
+}
+struct Elec {
+  float statorA, supplyA, supplyV, torqueA;
+  int8_t tempDev, tempProc, tempAnc;
+  uint32_t faults, sticky;
+  uint32_t elecMs, faultMs;          // when last heard (millis), 0 = never
+};
+inline void decodeElec(const uint8_t d[8], Elec &e) {
+  const uint64_t v = get64(d, 8);
+  e.statorA = sbits(v, 0, 15) * 0.02f;
+  e.supplyA = sbits(v, 15, 15) * 0.02f;
+  e.supplyV = (float)((v >> 30) & 0x3FF) * 0.025f + 4.0f;
+  e.tempDev = (int8_t)(v >> 40); e.tempProc = (int8_t)(v >> 48); e.tempAnc = (int8_t)(v >> 56);
+}
+inline float decodeTorque(const uint8_t d[8]) { return sbits(get64(d, 8), 48, 16) * 0.01f; }
 
 } // namespace Kraken
 

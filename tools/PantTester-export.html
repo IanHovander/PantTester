@@ -87,7 +87,8 @@
       <li>Download <code>PantTesterTuning.java</code> into <code>src/main/java/frc/robot/</code> (or copy and paste it into a new file with that name). Change the <code>package</code> line if your robot code uses another package.</li>
       <li>Apply each motor's settings once, when the robot starts: <code>motor.getConfigurator().apply(PantTesterTuning.M1.config());</code></li>
       <li>Moves between taught points: <code>motor.setControl(new MotionMagicVoltage(PantTesterTuning.M1.POINT_B).withSlot(1));</code> Where 0 is depends on how it was zeroed on the PantTester: <b>hard stop</b>: rest it on the stop and call <code>motor.setPosition(PantTesterTuning.M1.HOME_POSITION)</code> at startup; <b>CANcoder</b>: apply <code>cancoderConfig()</code> to the CANcoder too, nothing else; <b>none</b>: points are relative to A (an arm's to level), so <code>motor.setPosition(0)</code> with it at A.</li>
-      <li>Velocity (shooter): <code>motor.setControl(new VelocityVoltage(PantTesterTuning.M1.SHOOTER_RPS).withSlot(0));</code></li>
+      <li>Velocity (shooter): <code>motor.setControl(new VelocityVoltage(PantTesterTuning.M1.SHOOTER_RPS).withSlot(0));</code>
+        With a spin-up ramp: <code>new MotionMagicVelocityVoltage(PantTesterTuning.M1.SHOOTER_RPS).withAcceleration(PantTesterTuning.M1.SHOOTER_ACCEL).withSlot(0)</code></li>
       <li>Untick a value on the left to leave it out of the code. Re-download after every tuning session; the comments say when each value last changed.</li>
     </ol>
     <div id="log"></div>
@@ -181,7 +182,7 @@ function valueList(r) {
               .concat(refOf(v) === "stop" ? [["zero", "hard stop"]] : refOf(v) === "cancoder" ? [["zero", "CANcoder " + v.ccId]] : [])
               .concat(v.tuned ? [] : [["", "not tuned"]]);
     }
-    case "shooter": return [["speed", fmt(v.rps) + " r/s"]];
+    case "shooter": return [["speed", fmt(v.rps) + " r/s"], ["spin-up", v.spinUp > 0 ? "ramp " + fmt(v.spinUp) + " s" : "full power"]];
   }
   return [];
 }
@@ -232,8 +233,13 @@ function generateJava(data, picked, fetchedAt) {
     const when = r => stampText(recTime(r, now, fetchedAt));
     L.push("", `  /** M${m}: Talon FX (Kraken) on CAN ID ${id}. */`, `  public static final class M${m} {`,
       `    public static final int CAN_ID = ${id};`);
-    if (sh) L.push("", `    /** Shooter speed, rotations/s (VelocityVoltage, slot 0). Last changed ${when(sh)}. */`,
-      `    public static final double SHOOTER_RPS = ${jnum(sh.v.rps)};`);
+    if (sh) {
+      const ramp = sh.v.spinUp > 0;
+      L.push("", `    /** Shooter speed, rotations/s (${ramp ? "MotionMagicVelocityVoltage" : "VelocityVoltage"}, slot 0). Last changed ${when(sh)}. */`,
+        `    public static final double SHOOTER_RPS = ${jnum(sh.v.rps)};`);
+      if (ramp) L.push(`    /** Spin-up ramp: reaches SHOOTER_RPS in ${jnum(sh.v.spinUp)} s. Use with .withAcceleration(SHOOTER_ACCEL). */`,
+        `    public static final double SHOOTER_ACCEL = ${jnum(Math.abs(sh.v.rps) / sh.v.spinUp)};`);
+    }
     if (mm) {
       const v = mm.v, rel = relPoints(v), zero = zeroOf(v);
       const from = v.mech === "arm" ? "level (arm pointing straight out)"

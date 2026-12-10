@@ -118,6 +118,7 @@ private:
     float  feedDuty = 0.5f;       // feeder duty once the wheel is ready
     float  a = 0.0f, b = 2.0f;    // A <-> B positions (rotations)
     float  abVel = 5.0f;          // A <-> B cruise speed (rot/s); 0.25 s to reach it
+    float  spinUpS = 0.0f;        // shooter: 0 = full power to speed, else ramp (Motion Magic Velocity) over this many s
   };
   struct Stat {                   // running mean / spread (Welford)
     int n = 0; float mean = 0, m2 = 0;
@@ -257,6 +258,11 @@ private:
   float    _pwStatorOrig = -1;            // stator limit before the wizard (-1 = not changed)
   bool     _pwStatorEnOrig = true;
   float    _pwCurA = 0;
+  // Electrical status: frame rate check and new-fault messages (current slot).
+  uint32_t _elecLastMs = 0, _rateTryMs = 0, _lastFaults = 0;
+  int8_t   _elecDev = -1;
+  void elecCheck();
+  float statorNow() const;          // |stator A| of this slot's motor, -1 = unknown
   void ptSoftLimits(bool on);
   void ptRange(float &lo, float &hi) const;
   bool ptWatch(float pos);
