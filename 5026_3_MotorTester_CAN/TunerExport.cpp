@@ -63,8 +63,8 @@ uint32_t Tuner::stampHash(int m, int k) {
     }
     case K_SHOOT: {
       const ModeCfg &x = _mcfg[m];
-      float v[3] = {x.shootRps, (float)x.feedSlot, x.feedDuty};
-      return fnv(v, sizeof(v));
+      float v[4] = {x.shootRps, (float)x.feedSlot, x.feedDuty, x.spinUpS};
+      return fnv(v, (x.spinUpS > 0 ? 4 : 3) * sizeof(float));   // old records keep their hash
     }
   }
   return 1;
@@ -189,7 +189,7 @@ void Tuner::exportAll() {
         }
         case K_SHOOT: {
           const ModeCfg &x = _mcfg[m];
-          snprintf(v, sizeof(v), "{\"rps\":%g,\"feedSlot\":%d,\"feedDuty\":%g}", x.shootRps, x.feedSlot, x.feedDuty);
+          snprintf(v, sizeof(v), "{\"rps\":%g,\"feedSlot\":%d,\"feedDuty\":%g,\"spinUp\":%g}", x.shootRps, x.feedSlot, x.feedDuty, x.spinUpS);
           break;
         }
       }

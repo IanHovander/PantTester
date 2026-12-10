@@ -76,10 +76,14 @@ void Tuner::load() {
     if (p.getBytesLength(key) == sizeof(MotorCfg)) p.getBytes(key, &_cfg[m], sizeof(MotorCfg));
     if (_cfg[m].mode >= MODE_COUNT) _cfg[m] = MotorCfg();
     snprintf(key, sizeof(key), "x%d", m);
-    if (p.getBytesLength(key) == sizeof(ModeCfg)) p.getBytes(key, &_mcfg[m], sizeof(ModeCfg));
+    {
+      const size_t n = p.getBytesLength(key);   // older blobs: no spinUpS yet
+      if (n == sizeof(ModeCfg) || n == offsetof(ModeCfg, spinUpS)) p.getBytes(key, &_mcfg[m], n);
+    }
     ModeCfg &x = _mcfg[m];
     if (x.feedSlot < -1 || x.feedSlot > 2 || x.feedSlot == m) x.feedSlot = -1;
     if (!(x.abVel > 0.0f)) x.abVel = 5.0f;
+    if (!(x.spinUpS >= 0.0f && x.spinUpS <= 5.0f)) x.spinUpS = 0.0f;
     snprintf(key, sizeof(key), "a%d", m);
     if (p.getBytesLength(key) == sizeof(AutoRun)) p.getBytes(key, &_arun[m], sizeof(AutoRun));
     snprintf(key, sizeof(key), "p%d", m);
@@ -205,7 +209,10 @@ void Tuner::drive() {
   const MotorCfg &c = _cfg[_slot];
   if (c.mode == SHOOTER) {
     const ModeCfg &m = _mcfg[_slot];
-    Can::setTestControl(_slot, Can::Ctl::Velocity, m.shootRps, 0, RUN_REFRESH_MS);
+    if (m.spinUpS > 0.0f)
+      Can::setTestControl(_slot, Can::Ctl::MMVelocity, m.shootRps, 0, RUN_REFRESH_MS, fabsf(m.shootRps) / m.spinUpS);
+    else
+      Can::setTestControl(_slot, Can::Ctl::Velocity, m.shootRps, 0, RUN_REFRESH_MS);
     if (_feedOn && m.feedSlot >= 0 && m.feedSlot != _slot)
       Can::setTestControl((uint8_t)m.feedSlot, Can::Ctl::Duty, m.feedDuty, 0, RUN_REFRESH_MS);
     return;
@@ -294,6 +301,41 @@ bool Tuner::loadSetup(bool force) {
   return true;
 }
 
+// Current/temp frames come at 4 Hz by default: ask for 20 Hz (the motor
+// forgets at power-up, so ask again whenever they arrive slowly). And say so
+// when a new fault appears (CANcoder missing, brownout, ...).
+void Tuner::elecCheck() {
+  const int dev = Can::slotDeviceId(_slot);
+  Kraken::Elec e;
+  if (dev < 0 || !Can::slotElec(_slot, e)) { _elecDev = -1; _lastFaults = 0; return; }
+  const uint32_t now = millis();
+  if (dev != _elecDev) { _elecDev = (int8_t)dev; _elecLastMs = e.elecMs; _lastFaults = e.faults; _rateTryMs = 0; return; }
+  if (e.elecMs && e.elecMs != _elecLastMs) {
+    const uint32_t gap = e.elecMs - _elecLastMs;
+    _elecLastMs = e.elecMs;
+    if (gap > 150 && gap < 1000 && !_running && (!_rateTryMs || now - _rateTryMs > 3000)) {
+      _rateTryMs = now;
+      Can::setStatusRates(_slot, 50, 100);
+    }
+  }
+  if (e.faultMs) {
+    const uint32_t fresh = e.faults & ~_lastFaults & ~Kraken::Fault::QUIET;
+    _lastFaults = e.faults;
+    if (fresh & Kraken::Fault::REMOTE_SENSOR) message("Motor: CANcoder missing", 3000);
+    else if (fresh & Kraken::Fault::BROWNOUT) message("Brownout: weak supply", 3000);
+    else if (fresh) {
+      char b[24]; snprintf(b, sizeof(b), "Motor fault bit %d", __builtin_ctz(fresh));
+      message(b, 3000);
+    }
+  }
+}
+
+float Tuner::statorNow() const {
+  Kraken::Elec e;
+  if (!Can::slotElec(_slot, e) || !e.elecMs) return -1.0f;
+  return fabsf(e.statorA);
+}
+
 // ---------------------------------------------------------------------------
 // Step
 // ---------------------------------------------------------------------------
@@ -301,6 +343,7 @@ void Tuner::step() {
   stampCheck();
   // A motor that left the bus may have restarted (position from 0): home again.
   for (int i = 0; i < (int)MOTOR_COUNT; i++) if (Can::slotDeviceId(i) < 0) _homed[i] = false;
+  if (_s.tunerOpen) elecCheck();
   newMotorCheck();                // may open the Tuner on the new-motor popup
   if (!_s.tunerOpen) {
     if (_wasOpen) {
@@ -740,10 +783,14 @@ void Tuner::drawHeader(U8G2 &d) {
   }
   if (_page == DEVICE) {
     const int s = Can::deviceSlot(_devId);
-    snprintf(buf, sizeof(buf), "#%d %s", _devId,
-             Can::devicePresent(_devId) ? Kraken::protoName(Can::deviceProto(_devId)) : "gone");
+    Kraken::Elec e;
+    if (Can::deviceElec(_devId, e) && e.elecMs)
+      snprintf(buf, sizeof(buf), "#%d %s %dC %.1fV", _devId, Kraken::protoName(Can::deviceProto(_devId)), e.tempDev, e.supplyV);
+    else
+      snprintf(buf, sizeof(buf), "#%d %s", _devId,
+               Can::devicePresent(_devId) ? Kraken::protoName(Can::deviceProto(_devId)) : "gone");
     d.drawStr(2, 11, buf);
-    if (s >= 0) { snprintf(buf, sizeof(buf), "is M%d", s + 1); drawRight(d, 126, 11, buf); }
+    if (s >= 0) { snprintf(buf, sizeof(buf), "M%d", s + 1); drawRight(d, 126, 11, buf); }
     else drawRight(d, 126, 11, "no slot");
     return;
   }
@@ -889,7 +936,12 @@ void Tuner::drawRun(U8G2 &d) {
     char b[12]; snprintf(b, sizeof(b), "max %gV", m.limitV);
     drawRight(d, 126, 25, b);
   }
-  if (_running) { d.drawStr(40, 25, "RUN"); }
+  if (_running) {
+    const float a = statorNow();
+    char r[12];
+    if (a >= 0) snprintf(r, sizeof(r), "RUN %.0fA", a); else snprintf(r, sizeof(r), "RUN");
+    d.drawStr(40, 25, r);
+  }
   else d.drawStr(40, 25, "click=type");
 
   // Live bar: speed (Duty / Voltage / Velocity) or position, 0 in the middle.

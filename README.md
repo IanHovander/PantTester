@@ -56,6 +56,8 @@ The OLED can be unplugged and plugged back in while the board is running. The fi
 - Gains editing, with exact number entry for gains and gear ratios (entered as tooth stages)
 - Auto-tune of kS/kV/kA/kG, and a Motion Magic tune wizard with safe bring-up: soft limits, a following-error watchdog, and gentle low-current first moves
 - Arm gravity compensation, zeroed from a hard stop or a remote CANcoder
+- Live motor current, supply voltage, temperature and faults (2026 firmware); the Motion Magic watchdog stops on a brownout or when stuck at the current limit
+- Shooter mode with an optional Motion Magic Velocity spin-up ramp
 - Device tools: blink, change CAN ID, factory reset, and a robot CAN-bus check
 - An export to robot code: open [`tools/PantTester-export.html`](tools/PantTester-export.html) in Chrome or Edge, plug the PantTester in over USB, and it writes a Phoenix 6 `TalonFXConfiguration` Java file
 

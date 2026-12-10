@@ -60,6 +60,7 @@ namespace {
   volatile Kraken::Proto s_talonProto[64];
   volatile float s_talonPos[64];
   volatile float s_talonVel[64];
+  Kraken::Elec s_elec[64];          // current / voltage / temp / faults (Y2026)
   // Timed samples of one watched device's position/velocity frame (auto-tune).
   constexpr int SMP_N = 128;
   Sample s_smp[SMP_N];
@@ -374,6 +375,18 @@ namespace {
             }
           }
         }
+        // Electrical / fault frames (not year-detection frames: use the year
+        // already known from the speed / position frames).
+        if (f.len == 8 && s_talonProto[dev] == Kraken::Proto::Y2026) {
+          Kraken::Elec &e = s_elec[dev];
+          if (api == Kraken::API_STATUS_ELEC_2026) { Kraken::decodeElec(f.data, e); e.elecMs = now | 1; }
+          else if (api == Kraken::API_STATUS_TORQUE_2026) e.torqueA = Kraken::decodeTorque(f.data);
+          else if (api == Kraken::API_STATUS_FAULT_2026) {
+            const uint64_t v = Kraken::get64(f.data, 8);
+            e.faults = (uint32_t)v; e.sticky = (uint32_t)(v >> 32);
+            e.faultMs = now | 1;
+          }
+        }
         if (s_cfgState != CfgState::Idle && s_cfgState != CfgState::Done &&
             FrcCan::apiOf(f.id) == Kraken::API_CONFIG_RESP && FrcCan::devNumOf(f.id) == s_cfgDev)
           cfgOnRx(f);
@@ -456,6 +469,9 @@ namespace {
       if (sign < 0 || pr != Kraken::Proto::Y2026) return false;
       Kraken::buildMotionMagic((uint8_t)dev, v, s_testPid[src], f.id, f.len, f.data);
       if (ff26) Kraken::addFeedForward(f.data, s_testFF[src]);
+    } else if (test && s_testMode[src] == Ctl::MMVelocity) {
+      if (pr == Kraken::Proto::Y2026) Kraken::buildMMVelocity((uint8_t)dev, sign * v, s_testVel[src], s_testPid[src], f.id, f.len, f.data);
+      else Kraken::buildVelocity(pr, (uint8_t)dev, sign * v, s_testPid[src], f.id, f.len, f.data);
     } else if (test && s_testMode[src] == Ctl::Voltage) {
       Kraken::buildVoltage(pr, (uint8_t)dev, sign * v, f.id, f.len, f.data);
     } else {
@@ -589,6 +605,7 @@ bool begin(int txPin, int rxPin) {
   for (int d = 0; d < 64; d++) {
     s_talonLastMs[d] = 0; s_talonHeard[d] = false;
     s_talonProto[d] = Kraken::Proto::Unknown; s_talonPos[d] = 0; s_talonVel[d] = 0;
+    memset(&s_elec[d], 0, sizeof(s_elec[d]));
   }
   memset(s_hist, -1, sizeof(s_hist));
   Preferences p;
@@ -908,6 +925,25 @@ float slotPosition(uint8_t slot) {
 float slotVelocity(uint8_t slot) {
   int dev = slotDeviceId(slot);
   return dev < 0 ? 0.0f : s_talonVel[dev];
+}
+
+bool deviceElec(int devId, Kraken::Elec &e) {
+  if (devId < 0 || devId >= 64 || !fresh(devId, millis())) return false;
+  e = s_elec[devId];
+  const uint32_t now = millis();
+  if (e.elecMs && now - e.elecMs > 1500) e.elecMs = 0;     // stale
+  if (e.faultMs && now - e.faultMs > 1500) e.faultMs = 0;
+  return e.elecMs || e.faultMs;
+}
+bool slotElec(uint8_t slot, Kraken::Elec &e) { return deviceElec(slotDeviceId(slot), e); }
+
+int setStatusRates(uint8_t slot, uint16_t elecMs, uint16_t faultMs) {
+  if (slotProto(slot) != Kraken::Proto::Y2026) return -1;
+  const ConfigParam p[2] = {
+    cfgInt(Kraken::Cfg::STATUS_PERIOD, (int32_t)(Kraken::PERIOD_CODE_ELEC | ((uint32_t)elecMs << 16))),
+    cfgInt(Kraken::Cfg::STATUS_PERIOD, (int32_t)(Kraken::PERIOD_CODE_FAULT | ((uint32_t)faultMs << 16)))};
+  int r = configWrite(slot, &p[0], 1);
+  return r ? r : configWrite(slot, &p[1], 1);
 }
 
 // Wait (up to timeoutMs) until the Talon on `slot` and its protocol year are known.

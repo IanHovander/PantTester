@@ -157,8 +157,20 @@ bool Tuner::ptWatch(float pos) {
   const float t = (now - _ptT0) / 1000.0f - (q.jerk > 0 ? 0.5f * a / fminf(q.jerk * _ptScale, JERK_MAX) : 0.0f);
   const float ref = trapPos(_ptFrom, _ptGoal, t, v, a);
   const float lim = fmaxf(0.3f * fabsf(_ptGoal - _ptFrom), fmaxf(5.0f * ptTol(), 0.05f));
-  if (fabsf(pos - ref) > lim) { if (!_ptBadMs) _ptBadMs = now; else if (now - _ptBadMs > 400) why = "Stuck? stopped"; }
-  else _ptBadMs = 0;
+  if (fabsf(pos - ref) > lim) {
+    if (!_ptBadMs) _ptBadMs = now;
+    else if (now - _ptBadMs > 400) {
+      // Say why when the motor can tell: pushing at its current limit = blocked
+      // or too heavy for this stage; otherwise binding or a bad model.
+      Kraken::Elec e;
+      const bool atLim = Can::slotElec(_slot, e) && e.faultMs && (e.faults & Kraken::Fault::STATOR_LIMIT);
+      why = atLim ? "Stuck at amp limit" : "Stuck? stopped";
+    }
+  } else _ptBadMs = 0;
+  { // Supply collapsing under the move: stop before the motor browns out again.
+    Kraken::Elec e;
+    if (Can::slotElec(_slot, e) && e.faultMs && (e.faults & Kraken::Fault::BROWNOUT)) why = "Brownout: stopped";
+  }
   if (!why) return true;
   _ptFault = true; _ptArmed = false; _running = false; _pwMoving = false; _ptBadMs = 0;
   message(why, 3000);
@@ -223,9 +235,21 @@ bool Tuner::ptCancoderSetup(uint8_t id, float ccRatio) {
   // Found? The missing-sensor fault isn't readable as a config (checked
   // 12-09), but a Talon without its remote sensor reports exactly 0.000.
   // So: a CTRE sensor with that ID on the bus, or a live (nonzero) position.
+  const uint32_t tw = millis();
   delay(300);                            // status frames from the new sensor
   bool live = false;
   for (int i = 0; i < 8 && !live; i++) { delay(60); live = Can::slotPosition(_slot) != 0.0f; }
+  // 2026 firmware also reports it directly (fault bit 11, found 12-09):
+  // trust a fault frame sent after the write over the guesses above.
+  int faultSays = -1;                    // -1 unknown, 0 present, 1 missing
+  {
+    Kraken::Elec e;
+    for (int i = 0; i < 10 && faultSays < 0; i++) {
+      if (Can::slotElec(_slot, e) && e.faultMs && (int32_t)(e.faultMs - tw) > 150)
+        faultSays = (e.faults & Kraken::Fault::REMOTE_SENSOR) ? 1 : 0;
+      else delay(60);
+    }
+  }
   bool seen = false;
   {
     static Can::DevInfo dl[48];
@@ -233,7 +257,7 @@ bool Tuner::ptCancoderSetup(uint8_t id, float ccRatio) {
     for (int i = 0; i < nd; i++)
       if (dl[i].mfr == FrcCan::MFR_CTRE && dl[i].num == id && dl[i].type != FrcCan::DT_MOTOR_CONTROLLER && !dl[i].lost) seen = true;
   }
-  if (!live && !seen) {
+  if (faultSays == 1 || (faultSays < 0 && !live && !seen)) {
     Can::ConfigParam b[3] = {Can::cfgInt(Kraken::Cfg::FB_SOURCE, 0), Can::cfgFloat(Kraken::Cfg::SENSOR_TO_MECH, total),
                              Can::cfgFloat(Kraken::Cfg::ROTOR_TO_SENSOR, 1.0f)};
     Can::configWrite(_slot, b, 3);
@@ -466,7 +490,11 @@ void Tuner::pointsHeader(U8G2 &d) {
   if (dev < 0) { gfxHeader(d, "Points", "none"); return; }
   if (ptNeedsHome() && !_ptTeach) { gfxHeader(d, "Points", "home?"); return; }
   const float pos = Can::slotPosition(_slot);
-  if (_running && !_ptJog) snprintf(b, sizeof(b), "%c in %.2f", 'A' + _ptSel, fabsf(_ptGoal - pos));
+  if (_running && !_ptJog) {
+    const float amps = statorNow();
+    if (amps >= 0) snprintf(b, sizeof(b), "%c %.2f %.0fA", 'A' + _ptSel, fabsf(_ptGoal - pos), amps);
+    else snprintf(b, sizeof(b), "%c in %.2f", 'A' + _ptSel, fabsf(_ptGoal - pos));
+  }
   else { fmtNum(a, sizeof(a), pos); snprintf(b, sizeof(b), "%sr", a); }
   gfxHeader(d, _ptTeach ? "Teach" : "Points", b);
 }

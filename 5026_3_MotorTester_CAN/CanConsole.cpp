@@ -172,6 +172,20 @@ namespace {
 
     if (!strcmp(c, "info")) { printInfo(); ok(); return; }
     if (!strcmp(c, "tc")) { char b[200]; Can::testCommandInfo(0, b, sizeof(b)); infoLine("%s", b); ok(); return; }
+    if (!strcmp(c, "el") && argc >= 2) {   // !el DEV: current / voltage / temps / faults
+      Kraken::Elec e;
+      if (!Can::deviceElec(atoi(argv[1]), e)) { fail(); return; }
+      infoLine("stator %.2f A supply %.2f A %.3f V torque %.2f A temp %d/%d/%d C faults %08lX sticky %08lX age %lu/%lu ms",
+               e.statorA, e.supplyA, e.supplyV, e.torqueA, e.tempDev, e.tempProc, e.tempAnc,
+               (unsigned long)e.faults, (unsigned long)e.sticky,
+               (unsigned long)(e.elecMs ? millis() - e.elecMs : 0), (unsigned long)(e.faultMs ? millis() - e.faultMs : 0));
+      ok(); return;
+    }
+    if (!strcmp(c, "rates") && argc >= 4) {   // !rates SLOT ELEC_MS FAULT_MS
+      int r = Can::setStatusRates(atoi(argv[1]), atoi(argv[2]), atoi(argv[3]));
+      if (r) { infoLine("rates err %d", r); fail(); } else ok();
+      return;
+    }
     if (!strcmp(c, "k"))    { ok(); return; }
     if (!strcmp(c, "q") && argc >= 2) { s_paused = atoi(argv[1]) != 0; ok(); return; }
     if (!strcmp(c, "hb") && argc >= 2) {
@@ -206,6 +220,13 @@ namespace {
                     : !strcmp(c, "mp") ? Can::Ctl::Position : Can::Ctl::Voltage;
       uint8_t pid = argc >= 4 ? (uint8_t)atoi(argv[3]) : 0;
       Can::setTestControl((uint8_t)(slot - 1), mode, (float)atof(argv[2]), pid, 300);
+      ok(); return;
+    }
+    if (!strcmp(c, "mmv") && argc >= 4) {   // !mmv <m> <rot/s> <accel>: MotionMagicVelocity, 300 ms; prints speed
+      int slot = atoi(argv[1]);
+      if (slot < 1 || slot > 3) { fail(); return; }
+      Can::setTestControl((uint8_t)(slot - 1), Can::Ctl::MMVelocity, (float)atof(argv[2]), 0, 300, (float)atof(argv[3]));
+      infoLine("vel %.2f t %lu", Can::slotVelocity((uint8_t)(slot - 1)), (unsigned long)millis());
       ok(); return;
     }
     if (!strcmp(c, "mm") && argc >= 3) {   // !mm <m> <rot> [pid] [ff V]: MotionMagicVoltage, 300 ms

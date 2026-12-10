@@ -188,7 +188,7 @@ namespace {
 
 void Tuner::stepShoot(const JoyDirs &d) {
   if (runRow(d, _mRow == 0)) return;
-  if (udMove(d, _mRow, 3)) _runArmed = false;
+  if (udMove(d, _mRow, 4)) _runArmed = false;
   ModeCfg &m = _mcfg[_slot];
   if (_mRow == 0) {
     int s = repeatStep();
@@ -196,6 +196,15 @@ void Tuner::stepShoot(const JoyDirs &d) {
   } else if (_mRow == 1) {
     int s = repeatStep();
     if (s) { feedStep(_slot, m.feedSlot, m.feedDuty, s); markDirty(); }
+  } else if (_mRow == 3) {
+    int s = lrEdge(d);
+    if (s) {
+      static const float RAMP[] = {0.0f, 0.25f, 0.5f, 1.0f, 2.0f};
+      int i = 0;
+      while (i < 4 && RAMP[i] < m.spinUpS - 0.01f) i++;
+      i += s; if (i < 0) i = 0; if (i > 4) i = 4;
+      if (RAMP[i] != m.spinUpS) { m.spinUpS = RAMP[i]; markDirty(); }
+    }
   } else {
     _repDir = 0;
   }
@@ -212,17 +221,12 @@ void Tuner::drawShoot(U8G2 &d) {
   else snprintf(buf, sizeof(buf), "M%d at %d%%", m.feedSlot + 1, (int)lroundf(m.feedDuty * 100.0f));
   valueRow(d, 1, "Feeder", buf, _mRow == 1, true);
   const int y = cell(d, 2, 0, 128, _mRow == 2);
-  if (_dip.n == 0) {
-    d.drawStr(2, y, "No shots yet");
-    d.setDrawColor(1);
-    textRow(d, 3, m.feedSlot >= 0 ? "Feeds once at speed" : "Feed by hand at READY");
-    return;
-  }
-  snprintf(buf, sizeof(buf), "%d shot%s  dip %.1f+-%.1f%%", _dip.n, _dip.n == 1 ? "" : "s", _dip.mean, _dip.sd());
+  if (_dip.n == 0) snprintf(buf, sizeof(buf), "%s", m.feedSlot >= 0 ? "No shots: feeds at speed" : "No shots: feed at READY");
+  else snprintf(buf, sizeof(buf), "%d: dip %.1f+-%.1f%% %.2fs", _dip.n, _dip.mean, _dip.sd(), _rec.mean);
   d.drawStr(2, y, buf);
   d.setDrawColor(1);
-  snprintf(buf, sizeof(buf), "recover %.2f+-%.2f s", _rec.mean, _rec.sd());
-  textRow(d, 3, buf);
+  if (m.spinUpS > 0.0f) snprintf(buf, sizeof(buf), "ramp %.2gs", m.spinUpS); else snprintf(buf, sizeof(buf), "full power");
+  valueRow(d, 3, "Spin-up", buf, _mRow == 3, true);
 }
 
 // ---------------------------------------------------------------------------
