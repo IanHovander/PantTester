@@ -50,6 +50,26 @@ namespace {
   struct Link { const char *slug, *l1, *l2; };
 }
 
+bool Tuner::qrPrepare(const char *slug) {
+  char text[32];
+  snprintf(text, sizeof(text), "HTTP://TEAM5026.COM/GO/%s", slug);
+  return encode(text, 1) && s_size == 21;
+}
+
+// The prepared code on a lit square (dark modules, 1-module lit quiet zone),
+// 2 px per module, centered in the blue band.
+void Tuner::drawQrCode(U8G2 &d, int x0) {
+  const int px = 2, side = (s_size + 2) * px;     // 46
+  const int y0 = 16 + (48 - side) / 2;            // rows 17..62
+  d.setDrawColor(1);
+  d.drawBox(x0, y0, side, side);
+  d.setDrawColor(0);
+  for (int y = 0; y < s_size; y++)
+    for (int x = 0; x < s_size; x++)
+      if (module(x, y)) d.drawBox(x0 + (x + 1) * px, y0 + (y + 1) * px, px, px);
+  d.setDrawColor(1);
+}
+
 void Tuner::openQr() {
   if (_page == QR) return;
   _running = false;
@@ -71,11 +91,9 @@ void Tuner::openQr() {
   }
   // 25 characters max: a version-1 code (21 modules) is the only size that
   // fits the 48-row blue band at 2 px per module with its quiet zone.
-  char text[32];
-  snprintf(text, sizeof(text), "HTTP://TEAM5026.COM/GO/%s", k.slug);
   snprintf(_qrL1, sizeof(_qrL1), "%s", k.l1);
   snprintf(_qrL2, sizeof(_qrL2), "%s", k.l2);
-  if (!encode(text, 1) || s_size != 21) { message("QR too long"); return; }
+  if (!qrPrepare(k.slug)) { message("QR too long"); return; }
   _qrBack = _page;
   _page = QR;
 }
@@ -93,14 +111,8 @@ void Tuner::drawQr(U8G2 &d) {
   char b[24];
   snprintf(b, sizeof(b), "Scan: %s", _qrL1);
   d.drawStr(2, 11, b);
-  const int px = 2, side = (s_size + 2) * px;     // 46
-  const int x0 = 2, y0 = 16 + (48 - side) / 2;    // rows 17..62
-  d.drawBox(x0, y0, side, side);
-  d.setDrawColor(0);
-  for (int y = 0; y < s_size; y++)
-    for (int x = 0; x < s_size; x++)
-      if (module(x, y)) d.drawBox(x0 + (x + 1) * px, y0 + (y + 1) * px, px, px);
-  d.setDrawColor(1);
+  const int x0 = 2, side = (s_size + 2) * 2;
+  drawQrCode(d, x0);
   const int tx = x0 + side + 6;
   d.drawStr(tx, 30, _qrL2);
   d.drawStr(tx, 48, "click: back");

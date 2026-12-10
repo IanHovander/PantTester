@@ -22,6 +22,13 @@ public:
   bool longPress()   const { return _evLong; }    // fired once at LONG_PRESS_MS while held
   bool buttonHeld()  const { return _buttonState == 0; }
   bool neutralSeen() const { return _neutralSeen; }
+  // How far up the stick is, 0 (center or down) .. 1 (at the "up" edge).
+  float upAmount() const {
+    const int c = _cal.yCenter, e = _cal.yMin + Y_EDGE_MARGIN;
+    if (c <= e || _valueY >= c) return 0.0f;
+    const float a = (float)(c - _valueY) / (float)(c - e);
+    return a > 1.0f ? 1.0f : a;
+  }
   static constexpr uint32_t LONG_PRESS_MS = 700;
 
   // Dev/test: fake the stick for `ms` (x, y in -1..+1, y -1 = up; btn = pressed).

@@ -177,6 +177,8 @@ struct Carousel {
   int   sel = 0;      // chosen
   int   n = 1;
   uint32_t lastMs = 0;
+  const uint8_t *map = nullptr;   // ring position -> icon id (route order)
+  uint32_t mark = 0;              // icon ids to mark with a "new" dot
 
   static float wrap(float x, int n) {   // into (-n/2, n/2]
     while (x > n * 0.5f) x -= n;
@@ -228,7 +230,14 @@ struct Carousel {
       d.setDrawColor(0);
       d.drawBox((int)e.x - r, (int)e.y - r, 2 * r + 1, 2 * r + 1);
       d.setDrawColor(1);
-      drawIcon(d, e.i, e.x, e.y, e.s);
+      const uint8_t id = map ? map[e.i] : e.i;
+      drawIcon(d, id, e.x, e.y, e.s);
+      if (mark & (1UL << id)) {          // not opened yet: a dot at its top right
+        const int r = e.s > 12 ? 2 : 1;
+        const int mx = (int)(e.x + e.s) + 2, my = (int)(e.y - e.s) + 1;
+        d.setDrawColor(0); d.drawDisc(mx, my, r + 1); d.setDrawColor(1);
+        d.drawDisc(mx, my, r);
+      }
     }
   }
 };

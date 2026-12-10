@@ -461,9 +461,10 @@ inline int32_t sbits(uint64_t v, int start, int width) {
 }
 struct Elec {
   float statorA, supplyA, supplyV, torqueA;
+  float duty, motorV;                // output, from 0xB1 (duty -1..1, volts)
   int8_t tempDev, tempProc, tempAnc;
   uint32_t faults, sticky;
-  uint32_t elecMs, faultMs;          // when last heard (millis), 0 = never
+  uint32_t elecMs, faultMs, outMs;   // when last heard (millis), 0 = never
 };
 inline void decodeElec(const uint8_t d[8], Elec &e) {
   const uint64_t v = get64(d, 8);
@@ -473,6 +474,10 @@ inline void decodeElec(const uint8_t d[8], Elec &e) {
   e.tempDev = (int8_t)(v >> 40); e.tempProc = (int8_t)(v >> 48); e.tempAnc = (int8_t)(v >> 56);
 }
 inline float decodeTorque(const uint8_t d[8]) { return sbits(get64(d, 8), 48, 16) * 0.01f; }
+// 0xB1 also carries the output: motor volts s14@0 x0.0025, duty s11@32 /1024
+// (matched to Phoenix 26.3.1's MotorVoltage / DutyCycle, 12-10).
+inline float decodeMotorV(const uint8_t d[8]) { return sbits(get64(d, 8), 0, 14) * 0.0025f; }
+inline float decodeDuty(const uint8_t d[8])   { return sbits(get64(d, 8), 32, 11) / 1024.0f; }
 
 } // namespace Kraken
 
