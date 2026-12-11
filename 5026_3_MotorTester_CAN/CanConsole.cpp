@@ -151,7 +151,7 @@ namespace {
     s_open = true;
     s_paused = false;
     g_dbgSerialMute = true;
-    Serial.setTxTimeoutMs(5);   // never let a slow PC stall the CAN task for long
+    Serial.setTxTimeoutMs(5);   // a reader is there: a short wait keeps the stream whole
     ok();
   }
 
@@ -159,6 +159,7 @@ namespace {
     s_open = false;
     if (Can::mode() != Can::Mode::Normal) Can::setMode(Can::Mode::Normal);
     g_dbgSerialMute = false;
+    Serial.setTxTimeoutMs(0);   // back to never waiting (see setup)
     ok();
   }
 
@@ -277,7 +278,7 @@ namespace {
       return;
     }
     if (!strcmp(c, "zero") && argc >= 2) {
-      int r = Can::setPosition((uint8_t)(atoi(argv[1]) - 1), 0.0f);
+      int r = Can::setPosition((uint8_t)(atoi(argv[1]) - 1), argc >= 3 ? strtof(argv[2], nullptr) : 0.0f);   // !zero M [rot]
       infoLine("zero -> %d", r);
       if (r == 0) ok(); else fail();
       return;

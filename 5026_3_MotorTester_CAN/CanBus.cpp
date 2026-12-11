@@ -39,6 +39,11 @@ namespace {
   volatile HbMode   s_hbMode      = HbMode::Auto;
   volatile uint8_t  s_hbVariant   = 0;
   volatile bool     s_runHeld     = false;
+  // Leases: the main loop renews "Run held" and the main-screen demand every
+  // pass. If it stalls (blocking write, I2C hang, Wi-Fi), they lapse here in
+  // the CAN task and the motor stops: hands off always means stopped.
+  constexpr uint32_t RUN_LEASE_MS = 250;   // same scale as the 300 ms command deadman
+  volatile uint32_t s_runHeldMs = 0;
   volatile bool     s_hostEnable  = false;
   volatile uint32_t s_hostLastMs  = 0;
   volatile bool     s_hbEnabledNow = false;
@@ -116,6 +121,7 @@ namespace {
 
   // Motor demands (written by loop(), read by the CAN task)
   volatile float s_duty[3]  = {0, 0, 0};
+  volatile uint32_t s_dutyMs[3] = {0, 0, 0};   // last setMotorDemand (lease)
   volatile bool  s_brake[3] = {false, false, false};
   // PC test override (console "!m"): wins over the UI while fresh.
   volatile float    s_testDuty[3]   = {0, 0, 0};
@@ -421,9 +427,10 @@ namespace {
       // heartbeats for a while so the next press enables without a wait.
       static uint32_t lastHeldMs = 0;
       static bool everHeld = false;
-      if (s_runHeld) { lastHeldMs = now; everHeld = true; }
+      const bool held = s_runHeld && (now - s_runHeldMs) < RUN_LEASE_MS;
+      if (held) { lastHeldMs = now; everHeld = true; }
       if (!everHeld || (now - lastHeldMs) > AUTO_HB_LINGER_MS) { s_hbEnabledNow = false; return; }
-      en = s_runHeld;
+      en = held;
     } else if (hm == HbMode::Host) {
       en = s_hostEnable && hostAlive(now);
     }
@@ -487,7 +494,8 @@ namespace {
   bool buildSlotCommandRaw(int src, int dev, Kraken::Proto pr, float sign, uint32_t now, Frame &f) {
     bool test = (int32_t)(s_testUntilMs[src] - now) > 0;
     f.ext = true;
-    float v = test ? s_testDuty[src] : s_duty[src];
+    const bool dutyFresh = (now - s_dutyMs[src]) < RUN_LEASE_MS;
+    float v = test ? s_testDuty[src] : dutyFresh ? s_duty[src] : 0.0f;
     const bool ff26 = pr == Kraken::Proto::Y2026 && s_testFF[src] != 0.0f;
     if (test && s_testMode[src] == Ctl::Velocity) {
       Kraken::buildVelocity(pr, (uint8_t)dev, sign * v, s_testPid[src], f.id, f.len, f.data);
@@ -692,7 +700,7 @@ void   setHbMode(HbMode m)      { s_hbMode = m; }
 HbMode hbMode()                 { return s_hbMode; }
 void   setHbVariant(uint8_t v)  { s_hbVariant = v ? 1 : 0; }
 uint8_t hbVariant()             { return s_hbVariant; }
-void   setRunHeld(bool held)    { s_runHeld = held; }
+void   setRunHeld(bool held)    { s_runHeldMs = millis(); s_runHeld = held; }
 void   hostKeepAlive()          { s_hostLastMs = millis(); }
 void   hostEnable(bool en)      { s_hostEnable = en; s_hostLastMs = millis(); }
 bool   heartbeatEnabledNow()    { return s_hbEnabledNow; }
@@ -892,6 +900,7 @@ void setMotorDemand(uint8_t slot, float duty, bool brake) {
   if (duty < -1) duty = -1;
   s_duty[slot] = duty;
   s_brake[slot] = brake;
+  s_dutyMs[slot] = millis();
 }
 
 int slotDeviceId(uint8_t slot) { return slot < 3 ? presentDev(slot, millis()) : -1; }

@@ -6,6 +6,7 @@
 #include <math.h>
 #if MOTOR_BUS_CAN
 #include "Tuner.h"
+#include "CanBus.h"
 #endif
 
 // Local arrow bitmaps
@@ -395,6 +396,14 @@ void View::drawStep() {
   int voltLocation = 107;
   if (_state.batteryVolts < 10) voltLocation += 6;
   _display.drawStr(voltLocation, 13, formatInt(_state.batteryVolts));
+#if MOTOR_BUS_CAN
+  // How to get to the tools for the highlighted motor (12-10): "Hold" + a
+  // menu glyph at the left of the header.
+  _display.setFont(silom_8px);
+  _display.setDrawColor(runSelected ? 2 : 1);
+  _display.drawStr(3, 13, "Hold");
+  _display.drawBox(28, 5, 9, 2); _display.drawBox(28, 8, 9, 2); _display.drawBox(28, 11, 9, 2);
+#endif
 
   // ----------------------------
   // Motor column highlight (filled column only)
@@ -430,6 +439,15 @@ void View::drawStep() {
     }
 
     // Top display
+#if MOTOR_BUS_CAN
+    if (Can::slotDeviceId(i) < 0) {        // no motor in this slot: say so
+      _display.setFont(silom_9px);
+      _display.setDrawColor(inverted ? 2 : 1);
+      const char *t = Can::slotAssignedId(i) >= 0 ? "off" : "none";
+      _display.drawStr(x0 + (42 - _display.getStrWidth(t)) / 2, 47, t);
+      continue;
+    }
+#endif
     if (_state.modes[mi] == MODE_OFF) {
       drawOffWidget(_display, x0, inverted);
     } else {

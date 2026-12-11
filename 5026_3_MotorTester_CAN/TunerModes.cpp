@@ -34,7 +34,7 @@ namespace {
   constexpr uint32_t READY_MS = 100;
   constexpr uint32_t SHOT_MAX_MS = 3000;   // never back in the band: not a shot
 
-  float band(float rps) { return fmaxf(0.03f * fabsf(rps), 0.5f); }
+  float band(float rps, float R) { return fmaxf(0.03f * fabsf(rps), 0.5f / R); }   // R: motor turns per mech turn
 }
 
 // Push up and hold on the run row = run; release = stop. Returns true while
@@ -103,7 +103,7 @@ void Tuner::modeTick() {
   const ModeCfg &m = _mcfg[_slot];
   const uint32_t now = millis();
   if (_cfg[_slot].mode == SHOOTER) {
-    const float t = m.shootRps, b = band(t);
+    const float t = m.shootRps, b = band(t, rotR());
     const float err = (Can::slotVelocity(_slot) - t) * (t >= 0 ? 1.0f : -1.0f);   // < 0 = slow
     if (fabsf(err) < b) {
       if (!_bandMs) _bandMs = now ? now : 1;

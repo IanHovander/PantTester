@@ -74,11 +74,15 @@ public:
 
   enum Mode : uint8_t { DUTY = 0, VOLTAGE, VELOCITY, POSITION, SHOOTER, AB, SHOT, MODE_COUNT };
   static constexpr int BASIC_MODES = 4;  // modes with a plain target value
-  // Home carousel items: the modes, then PID, Auto-tune, Setup, CAN bus
+  // Home carousel items: the modes, then Auto-tune, Setup. IT_PID and IT_CAN
+  // are no longer on the ring (12-10: PID is a subpage of each tuning screen,
+  // the motors are the bar above the ring) but keep their saved "seen" bits.
   enum Item : uint8_t { IT_PID = MODE_COUNT, IT_AUTO, IT_SETUP, IT_CAN, ITEM_COUNT };
+  static constexpr int SEEN_BAR = 11;   // "seen" bit: the motor bar opened once (hint until then)
   static constexpr int GAIN_COUNT = 5;   // kP kI kD kS kV
-  enum GuideStep : uint8_t { G_ID = 0, G_RESET, G_LIMIT, G_RATIO, G_CHECK, G_ZERO, G_DIR,
-                             G_SOFT, G_KS, G_KV, G_KP, G_DONE, G_COUNT };
+  enum GuideStep : uint8_t { G_ID = 0, G_RESET, G_LINKS, G_LIMIT, G_RATIO, G_CHECK, G_DIR, G_KIND, G_COUNT };
+  float    _gAmps = 30;           // bring-up current limit being chosen
+  enum PidCell : uint8_t { PC_KP = 0, PC_KI, PC_KD, PC_KS, PC_KV, PC_KG, PC_CRUISE, PC_ACCEL, PC_NONE };
 
 private:
   enum Page : uint8_t { HOME, GAINS, BUS, DEVICE, SETUP, GUIDE, SHOOT, ABPAGE, AUTO, QR, ROBOT, SHOTP, RUNP, NEWM, MOTORS, PTS, NUM, GEAR, LEARN };
@@ -168,26 +172,51 @@ private:
   float    _aLo = 0, _aHi = 0, _aV = 0, _aUp = NAN, _aDn = NAN, _aP0 = 0, _aDir = 1, _aSet = 0;
   uint32_t _aT0 = 0, _aChkMs = 0;
   float    _aChkV = 0;            // speed at the last steadiness check
-  double   _aSum[5] = {0};        // least squares: vv va aa yv ya
+  double   _aSum[6] = {0};        // least squares: vv va aa yv ya, sum sgn(v) a
+  float    _aSsX[3] = {0}, _aSsY[3] = {0};   // each run's steady speed and volts (minus gravity)
+  uint8_t  _aSsOk = 0;            // runs that reached a steady speed (bit per run)
   int      _aN = 0;
   Can::Sample _aHist[3]; int _aHistN = 0;
   float    _aKs = 0, _aKg = 0, _aKv = 0, _aKa = 0, _aKpV = 0, _aKpP = 0, _aKdP = 0;
   // Guide
   uint8_t  _gStep = 0, _gSel = 3, _gCol = 0;
-  float    _gVal = 0;             // value being edited on the step (ID, limit, ratio)
+  float    _gVal = 0;             // value being edited on the step (ID, volts, ratio)
   float    _gPos0 = 0;            // position when the step started / the stick was pushed
-  float    _gSoft[2] = {NAN, NAN};    // stored forward / reverse ends
-  float    _gKsUp = NAN, _gKsDn = NAN, _gRampV = 0;
-  bool     _gMoved = false;       // creep found movement: stop until released
   int8_t   _gDir = 0;             // stick direction driving now
   uint32_t _gHeldMs = 0;          // when the stick went to _gDir
-  float    _gVelSum = 0; int _gVelN = 0;
-  float    _gKs = 0, _gKg = 0, _gKv = 0, _gKp = 0.02f;
   bool     _gAnyDrive = false;    // guide asked to drive this step
   Can::Ctl _gCtl = Can::Ctl::Voltage;
   float    _gCmd = 0;
   uint8_t  _gPid = 0;
-  uint8_t  _gRow = 0;             // gains page item (0..GAIN_COUNT = Save)
+  uint8_t  _gRow = 0;             // (old gains page item; unused)
+  // PID page (12-10): opened from the screen it tunes, shows every value it
+  // uses. Left column feedback (kP kI kD), right feedforward (kS kV kG), last
+  // row the Motion Magic profile (Go to a spot only). Click = adjust.
+  enum PidCtx : uint8_t { PIDC_VEL = 0, PIDC_POS, PIDC_PTS };
+  uint8_t  _pidCtx = PIDC_VEL, _pidR = 0, _pidC = 0;
+  bool     _pidAdj = false;       // adjusting the chosen cell (up/down steps it)
+  float    _pidWas = 0;           // its value before (long press puts it back)
+  Page     _pidBack = HOME;
+  void  openPid(uint8_t ctx);
+  uint8_t pidCellAt(int r, int c) const;
+  float *pidVal(uint8_t cell);
+  void  pidChanged(uint8_t cell, float old);
+  void  pidHeader(U8G2 &d);
+  // Home: push up from the ring = the motor bar (M1 M2 M3 Bus) in the header,
+  // a card about that motor below; down = back to the ring.
+  bool     _homeBar = false;
+  uint8_t  _barSel = 0;
+  uint32_t _barBlinkMs = 0;
+  Page     _devBack = BUS;        // where the device page goes back to
+  bool     _dnLatch = true;       // run screens: down = PID (edge)
+  void stepHomeBar(const JoyDirs &d);
+  void drawHomeBar(U8G2 &d);
+  void homeBarHeader(U8G2 &d);
+  // Points' chips along the bottom, left to right
+  enum ChipKind : uint8_t { CK_ADD = 10, CK_SET, CK_TUNE, CK_FIX, CK_PID };   // 0..3 = points A..D
+  int     ptChips(uint8_t *k) const;   // kinds in order; returns how many
+  uint8_t ptChip() const;              // kind under _ptSel
+  void    ptSortPoints();              // letters follow the track: A lowest
   int8_t   _udRep = 0;            // up/down auto-repeat (gains sliders)
   uint32_t _udNextMs = 0;
   uint8_t  _gainSlot = 0;         // PID slot the gains page edits (0 velocity, 1 position)
@@ -240,7 +269,7 @@ private:
   static const uint8_t *uiFont();
   // Points mode (TunerPoints.cpp), saved as "p0".."p2"
   struct PointCfg {
-    uint8_t  n = 2, mech = 0, tuned = 0, pad = 0;   // mech: 0 spins, 1 elevator, 2 arm
+    uint8_t  n = 2, mech = 0, tuned = 0, feel = 0;  // mech: 0 spins, 1 elevator, 2 arm; feel: 0 medium, 1 soft, 2 stiff
     float    pt[6] = {0, 2, 0, 0, 0, 0};          // rotations (mechanism units)
     float    level = 0;                           // arm: position when level
     float    kG = 0, kA = 0;                      // gravity volts (arm: at level), V/(rot/s^2)
@@ -254,6 +283,28 @@ private:
     float    ccRatio = 1;                         // CANcoder rotations per mechanism rotation
   };
   PointCfg _pts[MOTOR_COUNT];
+  // Limits for Go to a spot (TunerLimits.cpp), per slot: the ends of travel
+  // (moves and jogs stay inside; sent as travel limits, never saved in the
+  // motor) and the speed, % of the tuned profile. Volts and amps are the
+  // motor's own peak-volt and stator-current settings.
+  struct LimCfg { float lo = 0, hi = 0; uint8_t ends = 0, speed = 100, pad[2] = {0, 0}; };
+  LimCfg   _lim[MOTOR_COUNT];
+  bool     _ptLim = false;
+  uint8_t  _ptLimRow = 0, _ptLimCol = 0;
+  int8_t   _ptEndTeach = -1;      // teaching the ends: 0 first, 1 second
+  float    _endA = 0;
+  uint32_t _endOffMs = 0;         // "Click: ends off" asked at             // the first end, while teaching the second
+  uint32_t _sfMs[3] = {0, 0, 0};  // safety checks: when each condition started (fight, wrong way, -)
+  bool     _hotLock = false;      // too hot: nothing runs until it cools
+  void  openPtLim(uint8_t row);
+  void  stepPtLim(const JoyDirs &d);
+  void  drawPtLim(U8G2 &d);
+  void  ptLimHeader(U8G2 &d);
+  float ptSpeedK() const { return _lim[_slot].speed >= 10 && _lim[_slot].speed <= 100 ? _lim[_slot].speed / 100.0f : 1.0f; }
+  bool  ptInEnds(float p, float margin = -1) const;   // -1: default slack
+  int   writeStator(float amps);  // >= 200 or <= 0: off
+  bool  safetyHot();              // true = too hot (stopped)
+  const char *ptSafety(float pos);   // fight / wrong way during a move, else nullptr
   uint32_t _exportSeq = 0;
   uint8_t  _ptSel = 0;
   bool     _ptMM = true;          // this move uses Motion Magic (else our profile + Position)
@@ -262,7 +313,14 @@ private:
   uint32_t _ptJogMs = 0, _ptDelMs = 0, _qMs = 0;
   float    _ptGoal = 0, _qSet = 0, _qVel = 0;
   // Tune wizard phases (order on screen; REF only for elevator / arm, LEVEL only for arm).
-  enum WizPhase : uint8_t { W_MECH = 0, W_REF, W_LEVEL, W_MODEL, W_PROFILE, W_REFINE, W_RESULT };
+  enum WizPhase : uint8_t { W_MECH = 0, W_REF, W_LEVEL, W_ENDS, W_POINTS, W_MODEL, W_PROFILE, W_REFINE, W_RESULT, W_COUNT };
+  void  ptWizStart();                     // the Tune wizard from its first step
+  bool  ptEndsJog(const JoyDirs &d);      // teach the ends (jog, click, jog, click): true when set
+  void  drawEndsJog(U8G2 &d);
+  void  ptJogStick(const JoyDirs &d);     // </> held = jog (_ptJog), else stop
+  uint32_t _mvScoredT0 = 0;               // _ptT0 of the last scored move
+  float    _pwRk = 0, _pwRd = 0;          // gains Refine started from (put back if moves won't settle)
+  uint8_t  _pwNoSet = 0;                  // moves in a row that never settled
   uint8_t  _pwPhase = 0, _pwCol = 0;
   bool     _pwWarn = false, _pwMoving = false;
   float    _pwKp0 = 0, _pwKd0 = 0, _pwFrom = 0, _pwT = 0, _pwOver = 0, _pwLastOs = 0, _pwLastLag = 0;
@@ -277,6 +335,13 @@ private:
   int8_t   _softDev[MOTOR_COUNT] = {-1, -1, -1};   // device with saved soft limits to clear (older firmware left them on)
   bool     _ptFault = false;
   uint32_t _ptBadMs = 0, _ptT0 = 0;
+  uint32_t _ptGoMs = 0;           // when the motor first moved this move (0 not yet)
+  bool     _ptOnSpot = false;      // end of move settled: no more end push this move
+  int8_t   _ptPushDir = 0;         // direction of the one end nudge (0 not started)
+  uint32_t _ptTapMs = 0, _ptStillMs = 0;   // nudge start; last time it was moving
+  uint32_t _ptRampMs = 0;          // when the current push started (it grows while stuck)
+  float    _ptPush = 0, _ptBreak = 0, _ptPushPos = 0;   // push now; push that moved it; where this push started
+  float    _ptStall = 0;           // how far short it stalled before the end push (0 none)
   float    _ptScale = 1.0f, _ptFrom = 0;
   uint8_t  _pwStage = 2, _pwSub = 0;
   float    _pwStatorOrig = -1;            // stator limit before the wizard (-1 = not changed)
@@ -289,6 +354,44 @@ private:
   float statorNow() const;          // |stator A| of this slot's motor, -1 = unknown
   void ptSoftLimits(bool on);
   void ptRange(float &lo, float &hi) const;
+  float ptHoldBand() const;
+  float ptCruise() const;   // profile cruise, capped at what the volt limit can reach
+  float ptAccel() const;    // profile accel, capped at what the volt limit can do
+  float _ptCruiseW = -1, _ptAccelW = -1;   // cruise / accel last written to the motor
+  // Move score, try log and suggestion (TunerAdvise.cpp)
+  enum { MV_ON, MV_SHORT, MV_OVER, MV_SWING, MV_SLOW, MV_LAG };   // LAG: coasted past, kP too weak to stop it (kP up)
+  enum { SG_NONE, SG_KP, SG_KD, SG_BEST };
+  struct Try { float kp, kd, ks, cost; uint8_t n, sym; float dc[2]; uint8_t dn[2], ds[2]; };   // cost/sym: the worse direction
+  static constexpr int TRY_MAX = 8;
+  Try      _ty[TRY_MAX];
+  uint8_t  _tyN = 0; int8_t _tyCur = -1, _tySlot = -1;
+  float    _mvOver = 0; uint8_t _mvCross = 0; int8_t _mvSign = 0;
+  float    _mvLag = 0;            // most the motor trailed the profile while it ran
+  char     _mvLine[22] = {0}; uint32_t _mvLineMs = 0;
+  uint8_t  _sgKnob = 0; float _sgKp = 0, _sgKd = 0, _sgKs = 0;
+  char     _sgText[22] = {0}, _sgChip[6] = {0};
+  void mvTrack(float pos);
+  void mvReset();
+  void mvScore(float pos, float settleS);
+  void mvSuggest();
+  void mvApply();
+  void mvForget();
+  // Auto: apply each suggestion after the move it came from, switch to the
+  // other point, stop once both directions land clean (or after AUTO_MAX
+  // changes, keeping the best try). Down on the chip turns it on.
+  uint8_t _mvDi = 0;                   // direction of the last scored move (0 down, 1 up)
+  bool    _sgAuto = false;
+  uint8_t _sgAutoOk = 0, _sgAutoN = 0;
+  static constexpr uint8_t AUTO_MAX = 12;
+  void  mvAuto(bool on);
+  void ptFeelGains(uint8_t feel, float &kp, float &kd) const;   // Soft / Medium / Stiff -> kP, kD
+  uint8_t  _mvPt = 0;              // point the last move went to
+  // Gear ratio: motor turns per mechanism turn (1 if unknown). Positions and
+  // speeds are in mechanism units; thresholds that mean "the motor moved" or
+  // "too fast" are written in motor turns and divided by this.
+  float rotR() const;
+  void  advise(const MotorCfg &c);   // Steady speed / Position: say what to change on a miss
+  void  rescaleUnits(float k);   // the position unit changed: new = old * k          // "on the spot" band (rot)
   bool ptWatch(float pos);
   void ptStageApply();
   void ptRestoreStator();
@@ -320,13 +423,24 @@ private:
   bool  ptUseMM() const;
   bool  ptWriteMotion();
   void  ptProfile(float goal, float dt);
-  bool  ptStartMove(float goal);   // false = refused (message shown)
+  bool  ptStartMove(float goal, bool slowBack = false);   // false = refused (message shown)
+  // Off the points: far outside them, Go to a spot offers ways back instead
+  // of refusing. Rows: here is <point> / go back slowly / at the stop (home).
+  uint32_t _ptIdleWrMs = 0;           // last idle write of changed gains/profile
+  uint32_t _ptIgnMs = 0;              // last "why up was ignored" message
+  bool    _ptOff = false, _ptOffGo = false;
+  uint8_t _ptOffRow = 0;
+  bool  ptFarOff(float &by) const;
+  bool  ptRestarted() const;
+  void  stepPtOff(const JoyDirs &d);
+  void  drawPtOff(U8G2 &d);
   void  pointsDrive();
   void  openPoints();
   void  stepPoints(const JoyDirs &d);
   void  pointsHeader(U8G2 &d);
   void  drawPoints(U8G2 &d);
   void  ptComputeProfile();
+  void  ptResizeProfile(float oldV);       // volts limit changed: speed / accel follow it
   void  ptWizEnter(uint8_t ph);
   void  stepPointsWiz(const JoyDirs &d);
   void  stepRefine(const JoyDirs &d);
@@ -409,7 +523,6 @@ private:
   int  writeLimit(float volts);
   int  writeCfgF(uint16_t id, float v);
   int  writeCfgI(uint16_t id, int32_t v);
-  void writeGuideGains();
   // QR (TunerQr.cpp) and click handling
   Page     _qrBack = HOME;
   char     _qrL1[16] = {0}, _qrL2[16] = {0};

@@ -222,6 +222,10 @@ void setup() {
   Serial.setRxBufferSize(16384);   // absorbs PC bursts (firmware updates)
   Serial.setTxBufferSize(4096);
   Serial.begin(115200);
+  // Never wait on USB output: with no PC reading the port (powered from a
+  // charger or a closed terminal) the buffer fills and every print would
+  // stall the loop up to ~2 s (100 ms x 20 tries), longer the more it prints.
+  Serial.setTxTimeoutMs(0);
   pinMode(M3_PWM_PIN_HIZ, INPUT);
   bool canOk = Can::begin(CAN_TX_PIN, CAN_RX_PIN);
   CanConsole::begin();
@@ -281,6 +285,13 @@ void loop() {
   // Run is held -- the same dead-man the PWM build has.
   tuner.step();         // Tuner screens (long press), if open
   Can::setRunHeld(uiState.motorActive || uiState.tunerRun);
+  {   // dev: a slow pass while running would lapse the run lease (CanBus.cpp)
+    static uint32_t lastMs = 0;
+    const uint32_t nowMs = millis();
+    if ((uiState.motorActive || uiState.tunerRun) && lastMs && nowMs - lastMs > 120)
+      Serial.printf("#gap %lu ms\n", (unsigned long)(nowMs - lastMs));
+    lastMs = nowMs;
+  }
   CanConsole::step();   // PC commands (slcan + '!' extensions)
 #endif
   stateStore.step();    // persist uiState changes (delayed, wear-safe)

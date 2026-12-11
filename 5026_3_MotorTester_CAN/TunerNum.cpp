@@ -100,10 +100,13 @@ void Tuner::numApply(bool onExtra, float v) {
   NumEdit &n = _num;
   MotorSetup &m = _setup[_slot];
   switch (n.what) {
-    case NUM_GAIN:
-      _edit[n.idx] = v;                 // still needs Save on the gains page
-      message("Set: Save to keep", 1500);
+    case NUM_GAIN: {                    // PID page cell (applies at once)
+      float *p = pidVal(n.idx);
+      if (p && (v > 0 || (n.idx != PC_CRUISE && n.idx != PC_ACCEL))) { const float old = *p; *p = v; pidChanged(n.idx, old); message("Set"); }
+      else message("Must be above 0");
+      _pidAdj = false;
       break;
+    }
     case NUM_LIMIT:
       message(writeLimit(v) == 0 ? "Limit written" : "Write failed");
       break;
@@ -159,7 +162,7 @@ void Tuner::numApply(bool onExtra, float v) {
     case NUM_ARM_ANGLE:                 // the arm's stop, degrees from level
       ptShift(v / 360.0f - _pts[_slot].home);
       _pts[_slot].level = 0.0f;
-      ptWizEnter(W_MODEL);
+      ptWizEnter(W_ENDS);
       break;
     case NUM_CC_ID:
       _pts[_slot].ccId = (uint8_t)lroundf(v);
@@ -193,7 +196,11 @@ int Tuner::writeRatio(float total) {
   MotorSetup &m = _setup[_slot];
   int r;
   if (m.fbSrc == 1) r = writeCfgF(Kraken::Cfg::ROTOR_TO_SENSOR, total / fmaxf(m.s2m, 1e-3f));
-  else { r = writeCfgF(Kraken::Cfg::SENSOR_TO_MECH, total); if (r == 0) m.s2m = total; }
+  else {
+    const float old = m.s2m;
+    r = writeCfgF(Kraken::Cfg::SENSOR_TO_MECH, total);
+    if (r == 0) { m.s2m = total; rescaleUnits(old / total); }   // positions are now in new units
+  }
   if (r == 0) m.ratio = total;
   return r;
 }
