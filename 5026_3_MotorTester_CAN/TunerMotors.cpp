@@ -184,11 +184,134 @@ void Tuner::drawNewMotor(U8G2 &d) {
 // ---------------------------------------------------------------------------
 // Motors page
 // ---------------------------------------------------------------------------
+// The motors are a bar above the home ring now (12-10): push up from the
+// ring. Left/right picks M1 M2 M3 or Bus (the tools then act on that
+// motor); the card below says what it is; click = its device page; down =
+// back to the ring. (The old Motors page below is no longer reachable.)
 void Tuner::openMotors() {
-  _page = MOTORS;
-  _moSel = _slot < 3 ? _slot : 0;
-  _moBlinkMs = 0;
+  _page = HOME;
+  _homeBar = true;
+  _barSel = _slot < 3 ? _slot : 0;
+  _barBlinkMs = 0;
   _lastLR = _lastUD = true;
+  if (!(_seen & (1u << SEEN_BAR))) { _seen |= 1u << SEEN_BAR; markDirty(); }
+}
+
+void Tuner::stepHomeBar(const JoyDirs &d) {
+  const uint32_t now = millis();
+  int e = lrEdge(d);
+  if (e) {
+    int s = _barSel + e; s = s < 0 ? 0 : s > 3 ? 3 : s;
+    if (s != _barSel) {
+      _barSel = (uint8_t)s;
+      if (s < 3) { _slot = (uint8_t)s; _s.motor = (UiMotor)s; }
+      _barBlinkMs = now - BLINK_EVERY_MS + 400;
+    }
+  }
+  if (_barSel < 3) {
+    const int id = Can::slotAssignedId(_barSel);
+    if (Can::devicePresent(id) && now - _barBlinkMs > BLINK_EVERY_MS) { _barBlinkMs = now; Can::blink(id); }
+  }
+  if (!d.up && !d.down) _lastUD = false;
+  else if (!_lastUD) { _lastUD = true; if (d.down) { _homeBar = false; return; } }
+  if (!clicked()) return;
+  if (_barSel == 3) { _page = BUS; _bRow = 0; _bTop = 0; _lastUD = _lastLR = true; return; }
+  const int id = Can::slotAssignedId(_barSel);
+  if (id < 0) { message("Free: plug a motor in", 2000); return; }
+  openDevice(id);
+  _devBack = HOME;
+}
+
+// Header: four tabs. Chosen = filled; a motor that is here = framed;
+// assigned but off the bus = dotted frame; free = just the name.
+void Tuner::homeBarHeader(U8G2 &d) {
+  static const char *const L[4] = {"M1", "M2", "M3", "Bus"};
+  for (int i = 0; i < 4; i++) {
+    const int x = i * 32, w = 31;
+    const bool sel = i == _barSel;
+    const int id = i < 3 ? Can::slotAssignedId(i) : -1;
+    const bool here = i == 3 || Can::devicePresent(id);
+    d.setDrawColor(1);
+    if (sel) d.drawRBox(x, 0, w, 15, 3);
+    else if (here) d.drawRFrame(x, 0, w, 15, 3);
+    else if (id >= 0) { for (int k = x + 2; k < x + w - 2; k += 2) { d.drawPixel(k, 0); d.drawPixel(k, 14); }
+                        for (int k = 2; k < 13; k += 2) { d.drawPixel(x, k); d.drawPixel(x + w - 1, k); } }
+    d.setDrawColor(sel ? 0 : 1);
+    d.drawStr(x + (w - d.getStrWidth(L[i])) / 2, 11, L[i]);
+  }
+  d.setDrawColor(1);
+}
+
+void Tuner::drawHomeBar(U8G2 &d) {
+  char b[32], r[16];
+  auto row = [&](int i, const char *left, const char *right) {
+    const int y = LIST_Y + i * ROW_H + 9;
+    d.drawStr(2, y, left);
+    if (right && right[0]) drawRight(d, 126, y, right);
+  };
+  if (_barSel == 3) {                       // the whole bus
+    const uint64_t seen = Can::talonsSeen();
+    const int n = __builtin_popcountll(seen);
+    snprintf(b, sizeof(b), n ? "%d motor%s on CAN" : "No motor heard on CAN", n, n == 1 ? "" : "s");
+    row(0, b, "");
+    int k = 0; char line[2][32] = {{0}, {0}};
+    for (int id = 0; id < 64 && k < 6; id++) {
+      if (!(seen & (1ULL << id))) continue;
+      const int s = Can::deviceSlot(id);
+      char one[10]; snprintf(one, sizeof(one), s >= 0 ? "#%d=M%d " : "#%d ", id, s + 1);
+      strncat(line[k / 3], one, sizeof(line[0]) - strlen(line[k / 3]) - 1);
+      k++;
+    }
+    if (!n) { row(1, "Check the CAN wires", ""); row(2, "and the motor power.", ""); }
+    else { row(1, line[0], ""); row(2, line[1], ""); }
+    row(3, "click: list, robot check", "");
+    return;
+  }
+  const int slot = _barSel;
+  const int id = Can::slotAssignedId(slot);
+  if (id < 0) {
+    row(0, "Free slot", "");
+    row(1, "Plug in a motor: it", "");
+    row(2, "joins the first free M.", "");
+    return;
+  }
+  if (!Can::devicePresent(id)) {
+    snprintf(b, sizeof(b), "#%d is not on the bus", id);
+    row(0, b, "");
+    row(1, "Check its CAN wires", "");
+    row(2, "and its power.", "");
+    row(3, "click: its page", "");
+    return;
+  }
+  // Here: what it is, its limits, what it drives, who it follows.
+  Kraken::Elec el;
+  const bool elec = Can::deviceElec(id, el) && el.elecMs;
+  snprintf(b, sizeof(b), "#%d Kraken %s", id, Kraken::protoName(Can::deviceProto(id)));
+  r[0] = 0; if (elec) snprintf(r, sizeof(r), "%dC", (int)el.tempDev);
+  row(0, b, r);
+  const MotorSetup &m = _setup[slot];
+  if (m.dev == id) {
+    if (m.limitV >= 15.9f) snprintf(b, sizeof(b), "No volt limit");
+    else if (m.stator > 0 && m.stator < 200) snprintf(b, sizeof(b), "Max %gV %gA", m.limitV, m.stator);
+    else snprintf(b, sizeof(b), "Max %gV", m.limitV);
+  } else snprintf(b, sizeof(b), "Limits: reading...");
+  r[0] = 0; if (elec) snprintf(r, sizeof(r), "%.1fV in", el.supplyV);
+  row(1, b, r);
+  static const char *const MECH[3] = {"Spins free", "Elevator", "Arm"};
+  const PointCfg &q = _pts[slot];
+  if (m.dev == id && fabsf(m.ratio - 1.0f) > 1e-3f) snprintf(b, sizeof(b), "%s %g:1", MECH[q.mech > 2 ? 0 : q.mech], m.ratio);
+  else snprintf(b, sizeof(b), "%s", MECH[q.mech > 2 ? 0 : q.mech]);
+  row(2, b, q.tuned ? "tuned" : "");
+  bool opp = false;
+  const int lead = Can::followerOf(slot, &opp);
+  if (lead >= 0) snprintf(b, sizeof(b), "Follows M%d%s", lead + 1, opp ? " (opposed)" : "");
+  else {
+    int fol = -1;
+    for (int j = 0; j < 3 && fol < 0; j++) if (j != slot && Can::followerOf(j, nullptr) == slot) fol = j;
+    if (fol >= 0) snprintf(b, sizeof(b), "M%d follows it", fol + 1);
+    else snprintf(b, sizeof(b), "Runs alone");
+  }
+  row(3, b, "click >");
 }
 
 void Tuner::stepMotors(const JoyDirs &d) {

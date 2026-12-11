@@ -178,12 +178,16 @@ void Tuner::exportAll() {
           for (int i = 0; i < q.n; i++) o += snprintf(pts + o, sizeof(pts) - o, "%s%.4f", i ? "," : "", q.pt[i]);
           float lo = q.pt[0], hi = q.pt[0];
           for (int i = 1; i < q.n; i++) { lo = fminf(lo, q.pt[i]); hi = fmaxf(hi, q.pt[i]); }
-          const float sm = fmaxf(0.05f * (hi - lo), 0.02f);   // as ptSoftLimits
+          float sm = fmaxf(0.05f * (hi - lo), 0.02f);         // as ptSoftLimits
+          const LimCfg &L = _lim[m];
+          if (L.ends) { lo = L.lo; hi = L.hi; sm = 0; }         // the taught ends win
+          // The speed it was tested at (Limits page %), not a faster one it never ran.
+          const float sk = L.speed >= 10 && L.speed <= 100 ? L.speed / 100.0f : 1.0f;
           static const char *const REF[3] = {"none", "stop", "cancoder"};
           snprintf(v, sizeof(v), "{\"tuned\":%d,\"mech\":\"%s\",\"points\":[%s],\"level\":%.4f,\"kG\":%g,\"kA\":%g,"
                    "\"cruise\":%g,\"accel\":%g,\"jerk\":%g,\"ref\":\"%s\",\"home\":%.4f,\"ccId\":%d,\"ccRatio\":%g,"
                    "\"soft\":[%.4f,%.4f]}",
-                   q.tuned, MECH[q.mech > 2 ? 0 : q.mech], pts, q.level, q.kG, q.kA, q.cruise, q.accel, q.jerk,
+                   q.tuned, MECH[q.mech > 2 ? 0 : q.mech], pts, q.level, q.kG, q.kA, q.cruise * sk, q.accel * sk, q.jerk,
                    REF[q.ref > 2 || q.mech == 0 ? 0 : q.ref], q.home, q.ccId, q.ccRatio, lo - sm, hi + sm);
           break;
         }
@@ -205,6 +209,41 @@ void Tuner::exportAll() {
 bool Tuner::consoleCmd(int argc, char **argv) {
   if (!strcmp(argv[0], "export")) { exportAll(); message("Sent to laptop", 2500); return true; }
   if (!strcmp(argv[0], "time") && argc >= 2) { setClock((uint32_t)strtoul(argv[1], nullptr, 10)); return true; }
+  if (!strcmp(argv[0], "sgapply")) {   // dev: same as clicking the suggestion chip on Points
+    const uint8_t at = _mvPt < _pts[_slot].n ? _mvPt : 0;
+    mvApply(); _ptSel = _pts[_slot].n == 2 ? (uint8_t)(1 - at) : at; return true;
+  }
+  if (!strcmp(argv[0], "gain") && argc >= 4) {   // gain SET IDX VALUE (this slot; 0 kP 1 kI 2 kD 3 kS 4 kV)
+    const int set = atoi(argv[1]), i = atoi(argv[2]);
+    if (set < 0 || set > 1 || i < 0 || i >= GAIN_COUNT) return false;
+    _cfg[_slot].gains[set][i] = strtof(argv[3], nullptr);
+    _gainsDev[_slot][set] = -1; _ptCfgDev = -1; markDirty(); return true;
+  }
+  if (!strcmp(argv[0], "pt") && argc >= 3) {   // dev: pt I POS (this slot's point I, mech turns)
+    PointCfg &q = _pts[_slot];
+    const int i = atoi(argv[1]);
+    if (i < 0 || i >= 4 || i > q.n) return false;
+    q.pt[i] = strtof(argv[2], nullptr); if (i == q.n) q.n++; markDirty(); ptSortPoints(); return true;
+  }
+  if (!strcmp(argv[0], "vlim") && argc >= 2) {  // dev: vlim V = Set > Power volts (re-sizes the profile)
+    loadSetup(false);
+    const float oldV = _setup[_slot].limitV;
+    if (writeLimit(strtof(argv[1], nullptr)) != 0) return false;
+    _ptCfgDev = -1; ptResizeProfile(oldV);
+    Serial.printf("#prof %g V: cruise %g accel %g jerk %g (now %g)\n", _setup[_slot].limitV, _pts[_slot].cruise, _pts[_slot].accel, _pts[_slot].jerk, ptCruise());
+    return true;
+  }
+  if (!strcmp(argv[0], "prof") && argc >= 4) {  // dev: prof CRUISE ACCEL JERK
+    PointCfg &q = _pts[_slot];
+    q.cruise = strtof(argv[1], nullptr); q.accel = strtof(argv[2], nullptr); q.jerk = strtof(argv[3], nullptr);
+    _ptCfgDev = -1; markDirty(); return true;
+  }
+  if (!strcmp(argv[0], "ends") && argc >= 2) {  // dev: ends 0 | ends LO HI
+    LimCfg &L = _lim[_slot];
+    if (argc >= 3) { L.lo = fminf(strtof(argv[1], nullptr), strtof(argv[2], nullptr)); L.hi = fmaxf(strtof(argv[1], nullptr), strtof(argv[2], nullptr)); L.ends = 1; }
+    else L.ends = 0;
+    markDirty(); return true;
+  }
   if (!strcmp(argv[0], "seen") && argc >= 2) {   // seen MASK: which tools count as opened (0 = all new)
     _seen = (uint16_t)strtoul(argv[1], nullptr, 0); markDirty(); return true;
   }

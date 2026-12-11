@@ -21,11 +21,12 @@ namespace {
   const char *const ITEM_TERM[] = {"duty", "", "velocity", "", "", "Motion Magic",
                                    "", "PID", "", "", "CAN"};
   // Carousel order = the learning route: spin, steady speed, go to a spot,
-  // then robot-ready (setup, auto-tune, gains), then the specials.
+  // then robot-ready (setup, auto-tune), then the specials. PID gains live
+  // on each tuning screen now, the motors in the bar above the ring (12-10).
   const uint8_t ORDER[] = {Tuner::DUTY, Tuner::VOLTAGE, Tuner::VELOCITY, Tuner::AB, Tuner::POSITION,
-                           Tuner::IT_SETUP, Tuner::IT_AUTO, Tuner::IT_PID, Tuner::SHOOTER, Tuner::SHOT,
-                           Tuner::IT_CAN};
-  static_assert(sizeof(ORDER) == Tuner::ITEM_COUNT, "every item once");
+                           Tuner::IT_SETUP, Tuner::IT_AUTO, Tuner::SHOOTER, Tuner::SHOT};
+  constexpr int RING_N = sizeof(ORDER);
+  static_assert(RING_N <= Tuner::ITEM_COUNT, "items once");
 
   // Per-mode target step, fast step (after holding a while) and limit.
   struct TargetSpec { float step, fastStep, limit; };
@@ -44,7 +45,7 @@ namespace {
   // Gain values: 0, then 1-1.2-1.5-2-2.5-3-4-5-6-8 per decade, 0.001 .. 800.
   const float MANTISSA[] = {1.0f, 1.2f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f, 5.0f, 6.0f, 8.0f};
   constexpr int MANT_N = sizeof(MANTISSA) / sizeof(MANTISSA[0]);
-  constexpr int DECADE_LO = -3, DECADE_HI = 2;
+  constexpr int DECADE_LO = -3, DECADE_HI = 4;   // to 80000: a 100:1 arm's kP is in V per arm turn
   constexpr int LADDER_N = 1 + (DECADE_HI - DECADE_LO + 1) * MANT_N;
 
   float ladder(int i) {
@@ -102,10 +103,16 @@ void Tuner::load() {
     else if (len == V1) p.getBytes(key, &q, V1);    // before homing / CANcoder (12-09)
     else { q.pt[0] = x.a; q.pt[1] = x.b; }          // from the old A <-> B page
     if (q.ref > 2) q.ref = 0;
+    snprintf(key, sizeof(key), "l%d", m);
+    if (p.getBytesLength(key) == sizeof(LimCfg)) p.getBytes(key, &_lim[m], sizeof(LimCfg));
+    if (_lim[m].speed < 10 || _lim[m].speed > 100) _lim[m].speed = 100;
+    if (!(_lim[m].hi > _lim[m].lo)) _lim[m].ends = 0;
     snprintf(key, sizeof(key), "g%d", m);
     if (p.getBytesLength(key) == sizeof(GearCfg)) p.getBytes(key, &_gear[m], sizeof(GearCfg));
     if (_gear[m].n > 4) _gear[m] = GearCfg();
     if (q.n < 2 || q.n > 4 || q.mech > 2) q = PointCfg();
+    for (int i = 1; i < q.n; i++)                   // letters follow the track (12-10)
+      for (int j = i; j > 0 && q.pt[j] < q.pt[j - 1]; j--) { float t = q.pt[j]; q.pt[j] = q.pt[j - 1]; q.pt[j - 1] = t; }
   }
   _exportSeq = p.getUInt("eseq", 0);
   _seen = p.getUShort("seen", 0);
@@ -132,6 +139,8 @@ void Tuner::save() {
     p.putBytes(key, &_pts[m], sizeof(PointCfg));
     snprintf(key, sizeof(key), "g%d", m);
     p.putBytes(key, &_gear[m], sizeof(GearCfg));
+    snprintf(key, sizeof(key), "l%d", m);
+    p.putBytes(key, &_lim[m], sizeof(LimCfg));
   }
   p.putUInt("eseq", _exportSeq);
   p.putUShort("seen", _seen);
@@ -183,10 +192,88 @@ bool Tuner::udMove(const JoyDirs &d, uint8_t &row, uint8_t n) {
   return false;
 }
 
+float Tuner::rotR() const {
+  const MotorSetup &m = _setup[_slot];
+  return (m.dev >= 0 && m.ratio > 0.001f) ? m.ratio : 1.0f;
+}
+
+// The motor now reports positions in a new unit (its SensorToMechanismRatio
+// changed): new = old * k. Everything stored in position units follows, so
+// points, targets, gains and the profile mean the same physical thing.
+// Volts (kS, kG) don't change; per-rotation gains scale by 1/k.
+void Tuner::rescaleUnits(float k) {
+  if (!(k > 0) || fabsf(k - 1.0f) < 1e-6f) return;
+  _lim[_slot].lo *= k; _lim[_slot].hi *= k;   // ends follow the units
+  MotorCfg &c = _cfg[_slot];
+  c.target[VELOCITY] *= k; c.target[POSITION] *= k;
+  for (int p = 0; p < 2; p++) {
+    float *g = c.gains[p];
+    g[0] /= k; g[1] /= k; g[2] /= k; g[4] /= k;   // kP kI kD kV (kS: volts)
+  }
+  PointCfg &q = _pts[_slot];
+  for (float &x : q.pt) x *= k;
+  q.level *= k; q.home *= k;
+  q.kA /= k;
+  q.cruise *= k; q.accel *= k; q.jerk *= k;
+  ModeCfg &x = _mcfg[_slot];
+  x.shootRps *= k; x.a *= k; x.b *= k; x.abVel *= k;
+  AutoRun &r = _arun[_slot];
+  r.kV /= k; r.kA /= k;
+  _gainsDev[_slot][0] = _gainsDev[_slot][1] = -1;   // rewrite them before the next run
+  _ptCfgDev = -1;
+  mvForget();                                    // old scores were in the old units
+  markDirty();
+  save();
+}
+
+// While a Steady speed / Position run holds still, say what to change when it
+// misses (header message). Steady speed: kV is the volts per rot/s; if it runs
+// slow, the volts it needed / the speed it reached is the kV that hits the
+// target. Position: stopping short means kP can't beat friction that close.
+void Tuner::advise(const MotorCfg &c) {
+  const uint32_t now = millis();
+  const float t = c.target[c.mode];
+  const float x = c.mode == VELOCITY ? Can::slotVelocity(_slot) : Can::slotPosition(_slot);
+  static float last = 0; static uint32_t calmMs = 0, saidMs = 0, runMs = 0;
+  if (now - runMs > 200) { calmMs = now; saidMs = 0; }   // a new run
+  runMs = now;
+  const float tol = c.mode == VELOCITY ? fmaxf(0.03f * fabsf(t), 0.3f / rotR()) : fmaxf(0.01f / rotR(), 0.0f);
+  if (fabsf(x - last) > (c.mode == VELOCITY ? 0.01f * fabsf(t) + 0.05f / rotR() : 0.002f / rotR())) calmMs = now;
+  last = x;
+  if (now - calmMs < 1000 || (saidMs && now - saidMs < 3000)) return;
+  const float err = x - t;
+  if (fabsf(err) <= tol || fabsf(t) < 1e-3f) return;
+  char m[24];
+  const float *g = c.gains[pidSlot()];
+  if (c.mode == VELOCITY) {
+    Kraken::Elec e;
+    const bool slow = fabsf(x) < fabsf(t);
+    const bool got = Can::slotElec(_slot, e) && e.outMs;
+    if (got && slow && _setup[_slot].dev >= 0 && fabsf(e.motorV) > 0.97f * _setup[_slot].limitV)
+      snprintf(m, sizeof(m), "Slow: at %.0fV limit", _setup[_slot].limitV);   // no gain fixes that
+    else if (got && fabsf(x) > 0.1f / rotR()) {
+      const float kv = (fabsf(e.motorV) - g[3]) / fabsf(x);   // what it really takes
+      snprintf(m, sizeof(m), "%s %.0f%%: kV %.3g", slow ? "Slow" : "Fast", 100.0f * fabsf(err) / fabsf(t), kv);
+    } else snprintf(m, sizeof(m), "%s: %s kV", slow ? "Slow" : "Fast", slow ? "raise" : "lower");
+  } else {
+    snprintf(m, sizeof(m), "%.3gr off: raise kP", fabsf(err));
+  }
+  message(m, 2900);
+  saidMs = now;
+}
+
 void Tuner::adjustTarget(int dir, uint32_t heldMs) {
   MotorCfg &c = _cfg[_slot];
   if (c.mode >= BASIC_MODES) { modeAdjust(dir); return; }
-  const TargetSpec &t = TARGET[c.mode];
+  TargetSpec t = TARGET[c.mode];
+  if (c.mode == VELOCITY || c.mode == POSITION) {   // mechanism units: scale to the gearing
+    const float R = rotR();
+    auto nice = [](float x) {                        // down to 1 / 2 / 5 x 10^n
+      const float e = powf(10.0f, floorf(log10f(x))), m = x / e;
+      return (m >= 5 ? 5 : m >= 2 ? 2 : 1) * e;
+    };
+    t.step = nice(t.step / R); t.fastStep = nice(t.fastStep / R); t.limit = t.limit / R;
+  }
   float step = heldMs >= REPEAT_FAST_MS ? t.fastStep : t.step;
   float v = c.target[c.mode] + dir * step;
   v = roundf(v / t.step) * t.step;            // stay on the grid
@@ -220,6 +307,7 @@ void Tuner::drive() {
     }
     _softDev[_slot] = -1;
   }
+  if (safetyHot()) return;               // no command: the run lease lapses, it stops
   if (_page == SHOTP) { shotDrive(); return; }
   if (_page == PTS) { pointsDrive(); return; }
   if (_page == LEARN) { learnDrive(); return; }
@@ -236,6 +324,7 @@ void Tuner::drive() {
     return;
   }
   if (c.mode == AB) { Can::setTestControl(_slot, Can::Ctl::Position, _pSet, 1, RUN_REFRESH_MS, _pVel); return; }
+  if (c.mode == VELOCITY || c.mode == POSITION) advise(c);
   Can::Ctl ctl = c.mode == VOLTAGE  ? Can::Ctl::Voltage
                : c.mode == VELOCITY ? Can::Ctl::Velocity
                : c.mode == POSITION ? Can::Ctl::Position : Can::Ctl::Duty;
@@ -381,6 +470,7 @@ void Tuner::step() {
     _page = HOME;
     _row = ROW_TARGET;
     jumpToItem(_cfg[_slot].mode < MODE_COUNT ? _cfg[_slot].mode : 0);
+    _homeBar = false;
     _runArmed = false;
     _lastUD = _lastLR = true;     // stick must return to neutral first
     _running = false;
@@ -389,7 +479,8 @@ void Tuner::step() {
   if (_dirty && !_running && millis() - _dirtyMs > 3000) save();   // survive a power-off
   if (_devHome) {                 // dev/test: known starting screen
     closeRobot();
-    _page = HOME; _running = false; _runArmed = false; _lastUD = _lastLR = true;
+    _slot = (uint8_t)_s.motor;    // the motor the command named, even if already open
+    _page = HOME; _homeBar = false; _running = false; _runArmed = false; _lastUD = _lastLR = true;
     jumpToItem(_devHome - 1 < ITEM_COUNT ? _devHome - 1 : 0);
     _devHome = 0;
     return;
@@ -404,19 +495,34 @@ void Tuner::step() {
     if (_page == QR) { _page = _qrBack; return; }
     if (_page == LEARN) { closeLearn(false); return; }
     if (_page == NEWM) { if (_nmDev >= 0) _nmIgnore |= 1ULL << _nmDev; closeNewMotor(); return; }
-    if (_page == BUS) { openMotors(); return; }
+    if (_page == BUS) { openMotors(); _barSel = 3; return; }
+    if (_page == HOME && _homeBar) { _homeBar = false; return; }
+    if (_page == GAINS) {
+      if (_pidAdj) {                       // adjusting: put the value back
+        float *v = pidVal(pidCellAt(_pidR, _pidC));
+        if (v) { const float now = *v; *v = _pidWas; pidChanged(pidCellAt(_pidR, _pidC), now); }
+        _pidAdj = false; message("Undone"); return;
+      }
+      _page = _pidBack; _lastUD = _lastLR = _dnLatch = true; return;
+    }
     if (_page == ROBOT) { closeRobot(); _page = BUS; return; }
     if (_page == NUM) { _page = _num.back; message("Canceled"); return; }
     if (_page == GEAR) { _page = SETUP; return; }
     if (_page == PTS && _ptTeach) { _ptTeach = false; _ptJog = 0; return; }
+    if (_page == PTS && _ptLim) {
+      if (_ptEndTeach >= 0) { _ptEndTeach = -1; _ptJog = 0; return; }
+      _ptLim = false; return;
+    }
+    if (_page == PTS && _ptOff) { _ptOff = _ptOffGo = false; _ptScale = 1.0f; return; }
     if (_page == PTS && _ptWiz) {
+      if (_ptEndTeach >= 0 || (_pwPhase == W_POINTS && _pwSub > 0)) { _ptEndTeach = -1; _pwSub = 0; _ptJog = 0; return; }   // back out of teaching only
       if (_pwPhase >= W_PROFILE) { float *g = _cfg[_slot].gains[1]; g[0] = _pwKp0; g[2] = _pwKd0; _ptCfgDev = -1; }
+      _sgAuto = false;
       ptRestoreStator();
       _ptWiz = false; message("Tune canceled"); return;
     }
     if (_page == AUTO && _ptAutoReturn) { save(); Can::watchDevice(-1); autoBackToPoints(false); return; }
-    if (_page == GAINS)       { _page = HOME; message("Not saved"); }
-    else if (_page == DEVICE) { _page = BUS; }
+    if (_page == DEVICE) { if (_devBack == HOME) openMotors(); else _page = BUS; }
     else if (_page == GUIDE) { _page = SETUP; save(); Can::watchDevice(-1); }
     else if (_page == AUTO)  { _page = HOME; save(); Can::watchDevice(-1); }
     else if (_page != HOME)   { _page = HOME; }
@@ -478,18 +584,18 @@ void Tuner::step() {
 
 void Tuner::stepHome(const JoyDirs &d) {
   _running = false;
-  _car.n = ITEM_COUNT;
+  _car.n = RING_N;
   const int dev = Can::slotDeviceId(_slot);
   if (dev >= 0) loadSetup();   // once per motor: read settings, enforce the limit
 
+  if (_homeBar) { stepHomeBar(d); return; }
   int e = lrEdge(d);
   if (e) _car.move(e);
-  // Up / down: the next / previous motor.
+  // Up: the motor bar (which motor the tools act on).
   if (!d.up && !d.down) _lastUD = false;
   else if (!_lastUD) {
     _lastUD = true;
-    _slot = (uint8_t)((_slot + (d.down ? 1 : MOTOR_COUNT - 1)) % MOTOR_COUNT);
-    _s.motor = (UiMotor)_slot;
+    if (d.up) { openMotors(); return; }
   }
   if (!clicked()) return;
   const int it = curItem();
@@ -501,11 +607,11 @@ void Tuner::stepHome(const JoyDirs &d) {
   openItem(it);
 }
 
-int Tuner::curItem() const { return ORDER[_car.sel % ITEM_COUNT]; }
+int Tuner::curItem() const { return ORDER[_car.sel % RING_N]; }
 
 void Tuner::jumpToItem(int it) {
-  _car.n = ITEM_COUNT;
-  for (int i = 0; i < ITEM_COUNT; i++) if (ORDER[i] == it) { _car.jump(i); return; }
+  _car.n = RING_N;
+  for (int i = 0; i < RING_N; i++) if (ORDER[i] == it) { _car.jump(i); return; }
   _car.jump(0);
 }
 
@@ -522,14 +628,7 @@ void Tuner::openItem(int it) {
     else openModePage();
     return;
   }
-  if (it == IT_PID) {
-    _gainSlot = (c.mode == POSITION || c.mode == AB) ? 1 : 0;
-    memcpy(_edit, c.gains[_gainSlot], sizeof(_edit));
-    _page = GAINS;
-    _gRow = 0;
-    _lastUD = true;
-    return;
-  }
+  if (it == IT_PID) { openPid(c.mode == AB ? PIDC_PTS : c.mode == POSITION ? PIDC_POS : PIDC_VEL); return; }
   if (it == IT_CAN) { openMotors(); return; }
   if (dev < 0) { emptyMsg(buf, sizeof(buf)); message(buf, 2500); return; }
   loadSetup(true);
@@ -547,6 +646,11 @@ void Tuner::stepRun(const JoyDirs &d) {
   if (runRow(d, true)) return;
   int s = repeatStep();
   if (s) adjustTarget(s, millis() - _repStartMs);
+  if (!d.down) _dnLatch = false;
+  else if (!_dnLatch) {                  // down: this mode's PID page
+    _dnLatch = true;
+    if (closedLoop()) { openPid(_cfg[_slot].mode == POSITION ? PIDC_POS : PIDC_VEL); return; }
+  }
   if (!clicked()) return;
   const MotorCfg &c = _cfg[_slot];
   const float t = c.target[c.mode];
@@ -558,41 +662,117 @@ void Tuner::stepRun(const JoyDirs &d) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// PID page
+// ---------------------------------------------------------------------------
+namespace {
+  // Grid: left column feedback, right feedforward, last row the profile.
+  const uint8_t PID_GRID[4][2] = {{Tuner::PC_KP, Tuner::PC_KS}, {Tuner::PC_KI, Tuner::PC_KV},
+                                  {Tuner::PC_KD, Tuner::PC_KG}, {Tuner::PC_CRUISE, Tuner::PC_ACCEL}};
+  const char *const PID_NAME[] = {"kP", "kI", "kD", "kS", "kV", "kG", "Speed", "Accel"};
+  const char *const PID_UNIT[] = {"V per rot", "V per rot*s", "V per rot/s", "V to move", "V per rot/s",
+                                  "V to hold up", "rot/s top", "rot/s/s"};
+  void pidFmt(char *b, size_t n, float v) {
+    if (v == 0) snprintf(b, n, "0");
+    else if (fabsf(v) >= 100) snprintf(b, n, "%.0f", v);
+    else snprintf(b, n, "%.3g", v);
+  }
+}
+
+void Tuner::openPid(uint8_t ctx) {
+  _pidCtx = ctx;
+  _pidBack = _page == HOME ? (ctx == PIDC_PTS ? PTS : RUNP) : _page;
+  _pidR = 0; _pidC = 0; _pidAdj = false;
+  _page = GAINS;
+  _lastUD = _lastLR = true;
+  _udRep = 0;
+}
+
+uint8_t Tuner::pidCellAt(int r, int c) const {
+  if (r < 0 || r > 3 || c < 0 || c > 1) return PC_NONE;
+  const uint8_t k = PID_GRID[r][c];
+  if (_pidCtx != PIDC_PTS && (k == PC_KG || k == PC_CRUISE || k == PC_ACCEL)) return PC_NONE;
+  return k;
+}
+
+float *Tuner::pidVal(uint8_t cell) {
+  float *g = _cfg[_slot].gains[_pidCtx == PIDC_VEL ? 0 : 1];
+  PointCfg &q = _pts[_slot];
+  switch (cell) {
+    case PC_KP: return &g[0];
+    case PC_KI: return &g[1];
+    case PC_KD: return &g[2];
+    case PC_KS: return &g[3];
+    case PC_KV: return &g[4];
+    case PC_KG: return &q.kG;
+    case PC_CRUISE: return &q.cruise;
+    case PC_ACCEL: return &q.accel;
+    default: return nullptr;
+  }
+}
+
+// A value changed (it was `old`): saved, and sent to the motor before the
+// next run / move (Go to a spot writes it while idle).
+void Tuner::pidChanged(uint8_t cell, float old) {
+  const uint8_t pid = _pidCtx == PIDC_VEL ? 0 : 1;
+  if (cell == PC_ACCEL && old > 0) _pts[_slot].jerk *= _pts[_slot].accel / old;   // same S-curve time
+  _gainsDev[_slot][pid] = -1;
+  if (_pidCtx == PIDC_PTS) _ptCfgDev = -1;
+  markDirty();
+}
+
 void Tuner::stepGains(const JoyDirs &d) {
   _running = false;
-  int e = lrEdge(d);
-  if (e) { int r = _gRow + e; _gRow = (uint8_t)(r < 0 ? 0 : r > GAIN_COUNT ? GAIN_COUNT : r); }
-  // Up / down: the slider (hold to repeat). On Save: velocity <-> position.
-  const int dir = d.up ? 1 : d.down ? -1 : 0;
   const uint32_t now = millis();
-  int s = 0;
-  if (!dir) { _udRep = 0; }
-  else if (dir != _udRep) { _udRep = (int8_t)dir; _udNextMs = now + REPEAT_DELAY_MS; s = dir; }
-  else if ((int32_t)(now - _udNextMs) >= 0) { _udNextMs = now + REPEAT_MS; s = dir; }
-  if (s && _gRow < GAIN_COUNT) {
-    int i = ladderIndex(_edit[_gRow]) + s;
-    if (i < 0) i = 0;
-    if (i >= LADDER_N) i = LADDER_N - 1;
-    _edit[_gRow] = ladder(i);
-  } else if (s && _udNextMs == now + REPEAT_DELAY_MS) {   // first push only
-    _gainSlot ^= 1;
-    memcpy(_edit, _cfg[_slot].gains[_gainSlot], sizeof(_edit));
-  }
-  if (clicked() && _gRow < GAIN_COUNT) {
-    static const char *const T[GAIN_COUNT] = {"kP exact", "kI exact", "kD exact", "kS exact", "kV exact"};
-    static const char *const U[GAIN_COUNT] = {"V per rot", "V per rot*s", "V per rot/s", "volts", "V per rot/s"};
-    numOpen(NUM_GAIN, _gRow, T[_gRow], _edit[_gRow], 0.0f, 999.99999f, 3, 5, U[_gRow]);
+  if (!_pidAdj) {                          // move around the grid
+    int e = lrEdge(d);
+    if (e) { const int c = _pidC + e; if (pidCellAt(_pidR, c) != PC_NONE) _pidC = (uint8_t)c; }
+    if (!d.up && !d.down) _lastUD = false;
+    else if (!_lastUD) {
+      _lastUD = true;
+      int r = _pidR + (d.down ? 1 : -1);
+      while (r >= 0 && r <= 3 && pidCellAt(r, _pidC) == PC_NONE && pidCellAt(r, 0) == PC_NONE) r += d.down ? 1 : -1;
+      if (r >= 0 && r <= 3) { _pidR = (uint8_t)r; if (pidCellAt(_pidR, _pidC) == PC_NONE) _pidC = 0; }
+    }
+    if (clicked()) {
+      float *v = pidVal(pidCellAt(_pidR, _pidC));
+      if (v) { _pidAdj = true; _pidWas = *v; _udRep = 0; _lastLR = true; }
+    }
     return;
   }
-  if (clicked() && _gRow == GAIN_COUNT) {
-    uint8_t pid = _gainSlot;
-    memcpy(_cfg[_slot].gains[pid], _edit, sizeof(_edit));
-    markDirty();
-    _gainsDev[_slot][pid] = -1;   // force a write
-    _page = HOME;
-    if (Can::slotDeviceId(_slot) < 0) message("Saved (no motor)");
-    else message(ensureGainsFor(_slot, pid) ? "Gains written" : "Gains write failed");
+  // Adjusting: up/down steps the value ladder (hold repeats), left/right =
+  // type it exactly, click = done.
+  const uint8_t cell = pidCellAt(_pidR, _pidC);
+  float *v = pidVal(cell);
+  if (!v) { _pidAdj = false; return; }
+  const int dir = d.up ? 1 : d.down ? -1 : 0;
+  int s = 0;
+  if (!dir) _udRep = 0;
+  else if (dir != _udRep) { _udRep = (int8_t)dir; _udNextMs = now + REPEAT_DELAY_MS; s = dir; }
+  else if ((int32_t)(now - _udNextMs) >= 0) { _udNextMs = now + REPEAT_MS; s = dir; }
+  if (s) {
+    const float old = *v;
+    int i = ladderIndex(old) + s;
+    const int lo = (cell == PC_CRUISE || cell == PC_ACCEL) ? 1 : 0;   // a profile is never 0
+    if (i < lo) i = lo;
+    if (i >= LADDER_N) i = LADDER_N - 1;
+    *v = ladder(i);
+    pidChanged(cell, old);
   }
+  if (lrEdge(d)) {
+    static char title[12];
+    snprintf(title, sizeof(title), "%s exact", PID_NAME[cell]);
+    const bool prof = cell == PC_CRUISE || cell == PC_ACCEL;
+    numOpen(NUM_GAIN, cell, title, *v, 0.0f, prof ? 99999.0f : 999.99999f, prof ? 5 : 3, prof ? 1 : 5, PID_UNIT[cell]);
+    return;
+  }
+  if (clicked()) { _pidAdj = false; message("Set"); }
+}
+
+void Tuner::pidHeader(U8G2 &d) {
+  const uint8_t cell = pidCellAt(_pidR, _pidC);
+  if (_pidAdj) { gfxHeader(d, "^v change", "> type"); return; }
+  gfxHeader(d, "PID", cell < PC_NONE ? PID_UNIT[cell] : "");
 }
 
 // Devices on the CAN bus page: every Talon heard now, plus pinned IDs that
@@ -678,7 +858,7 @@ void Tuner::stepDevice(const JoyDirs &d) {
       }
       if (slot < 0) { message("Give it a slot first"); break; }
       _slot = (uint8_t)slot; _s.motor = (UiMotor)slot;
-      _page = HOME; _row = ROW_TARGET; _runArmed = false;
+      _page = HOME; _homeBar = false; _row = ROW_TARGET; _runArmed = false;
       jumpToItem(_cfg[_slot].mode);
       break;
     case 1: {
@@ -799,6 +979,7 @@ void Tuner::drawHeader(U8G2 &d) {
   if (_page == NUM) { numHeader(d); return; }
   if (_page == GEAR) { gearHeader(d); return; }
   if (_page == LEARN) { learnHeader(d); return; }
+  if (_page == HOME && _homeBar) { homeBarHeader(d); return; }
   if (_page == HOME || _page == RUNP) {
     const int dv = Can::slotDeviceId(_slot);
     if (_page == HOME) {
@@ -816,12 +997,7 @@ void Tuner::drawHeader(U8G2 &d) {
     return;
   }
   if ((_page == SHOOT || _page == ABPAGE) && modeHeader(d)) return;
-  if (_page == GAINS) {
-    if (_gRow < GAIN_COUNT) snprintf(buf, sizeof(buf), "%s %.6g", GAIN_NAMES[_gRow], _edit[_gRow]);
-    else snprintf(buf, sizeof(buf), "%s", "save </>");
-    gfxHeader(d, _gainSlot ? "Pos PID" : "Vel PID", buf);
-    return;
-  }
+  if (_page == GAINS) { pidHeader(d); return; }
   if (_page == DEVICE) {
     const int s = Can::deviceSlot(_devId);
     Kraken::Elec e;
@@ -885,6 +1061,11 @@ void Tuner::draw(U8G2 &d) {
   if (_page == QR) { drawQr(d); d.sendBuffer(); return; }
   if (_page == NEWM) { drawNewMotor(d); d.sendBuffer(); return; }
   drawHeader(d);
+  // The header draws inverted while running (pen = black) and some of its
+  // paths return early: reset, or the body is drawn in black (Points' track
+  // line and point A vanished during moves when a message was up).
+  d.setDrawColor(1);
+  d.setMaxClipWindow();
   switch (_page) {
     case HOME:   drawHome(d); break;
     case GAINS:  drawGains(d); break;
@@ -935,21 +1116,28 @@ void Tuner::gfxHeader(U8G2 &d, const char *title, const char *right) {
 }
 
 void Tuner::drawHome(U8G2 &d) {
-  _car.n = ITEM_COUNT;
+  if (_homeBar) { drawHomeBar(d); return; }
+  _car.n = RING_N;
   _car.map = ORDER;
-  _car.mark = ~(uint32_t)_seen & ((1UL << ITEM_COUNT) - 1);
+  _car.mark = ~(uint32_t)_seen & ((1UL << ITEM_COUNT) - 1) & ~(1UL << IT_CAN) & ~(1UL << IT_PID);
   _car.tick(millis());
   TunerGfx::bodyClip(d);
   _car.draw(d);
   // Under the ring: the real term robot code uses ("velocity"), else the dots.
+  // Until the motor bar has been opened once, how to get to it.
   const char *term = ITEM_TERM[curItem()];
-  if (term[0] && !_car.animating()) {
+  if (!(_seen & (1u << SEEN_BAR)) && !_car.animating()) {
+    d.setFont(silom_8px);
+    const char *h = "^ = pick the motor";
+    d.drawStr((128 - d.getStrWidth(h)) / 2, 63, h);
+    d.setFont(FONTS[s_font]);
+  } else if (term[0] && !_car.animating()) {
     d.setFont(silom_8px);
     char b[20];
     snprintf(b, sizeof(b), "= %s", term);
     d.drawStr((128 - d.getStrWidth(b)) / 2, 63, b);
     d.setFont(FONTS[s_font]);
-  } else TunerGfx::drawDots(d, ITEM_COUNT, _car.sel);
+  } else TunerGfx::drawDots(d, RING_N, _car.sel);
   d.setMaxClipWindow();
 }
 
@@ -1001,7 +1189,14 @@ void Tuner::drawRun(U8G2 &d) {
   const float live = dev < 0 ? 0.0f : pos ? Can::slotPosition(_slot) : Can::slotVelocity(_slot);
   float range = pos ? fmaxf(1.0f, fmaxf(fabsf(v), fabsf(live)) * 1.25f)
                     : c.mode == VELOCITY ? fmaxf(10.0f, fabsf(v) * 1.3f) : 100.0f;
-  const int x0 = 2, x1 = 125, xm = 64, y0 = 53;
+  // Steady speed / Position: a "v PID" chip at the bottom right (down opens it).
+  const bool pidChip = closedLoop();
+  if (pidChip) {
+    d.drawRFrame(99, 50, 29, 14, 3);
+    d.drawTriangle(102, 54, 108, 54, 105, 58);
+    d.drawStr(110, 60, "PID");
+  }
+  const int x0 = 2, x1 = pidChip ? 95 : 125, xm = (x0 + x1) / 2, y0 = 53;
   d.drawFrame(x0, y0, x1 - x0 + 1, 9);
   d.drawVLine(xm, y0 - 2, 2);
   int xl = xm + (int)lroundf(live / range * (x1 - x0 - 4) / 2);
@@ -1015,32 +1210,30 @@ void Tuner::drawRun(U8G2 &d) {
   d.setMaxClipWindow();
 }
 
-// Gains: five sliders (kP kI kD kS kV) on the value ladder's log scale, and a
-// Save check. Up/down picks, left/right steps the value; the header shows it.
+// PID: the values this screen uses, two columns (feedback | feedforward),
+// the profile last (Go to a spot). Chosen cell framed; adjusting = filled.
 void Tuner::drawGains(U8G2 &d) {
-  TunerGfx::bodyClip(d);
-  const int top = 27, bot = 55;            // slider track
-  for (int i = 0; i <= GAIN_COUNT; i++) {
-    const int cx = 11 + i * 21;
-    const bool sel = (i == _gRow);
-    if (sel) d.drawRFrame(cx - 10, 17, 21, 47, 3);
-    if (i == GAIN_COUNT) {                 // Save: a check mark in a circle
-      d.drawCircle(cx, 40, 7);
-      d.drawLine(cx - 4, 40, cx - 1, 43); d.drawLine(cx - 1, 43, cx + 4, 36);
-      d.drawLine(cx - 4, 41, cx - 1, 44); d.drawLine(cx - 1, 44, cx + 4, 37);
-      const char *l = _gainSlot ? "Pos" : "Vel";
-      d.drawStr(cx - d.getStrWidth(l) / 2, 61, l);
-      continue;
+  char b[12];
+  for (int r = 0; r < 4; r++) {
+    for (int c = 0; c < 2; c++) {
+      const uint8_t k = pidCellAt(r, c);
+      if (k == PC_NONE) continue;
+      const int x0 = c * 64, top = LIST_Y + r * ROW_H, y = top + 9;
+      const bool sel = r == _pidR && c == _pidC;
+      if (sel && _pidAdj) { d.setDrawColor(1); d.drawRBox(x0, top, 64, ROW_H, 2); d.setDrawColor(0); }
+      else if (sel) d.drawRFrame(x0, top, 64, ROW_H, 2);
+      d.drawStr(x0 + 3, y, PID_NAME[k]);
+      float *v = pidVal(k);
+      pidFmt(b, sizeof(b), v ? *v : 0);
+      drawRight(d, x0 + 61, y, b);
+      d.setDrawColor(1);
     }
-    d.drawStr(cx - d.getStrWidth(GAIN_NAMES[i]) / 2, 26, GAIN_NAMES[i]);
-    d.drawVLine(cx, top + 2, bot - top - 2);
-    const int k = ladderIndex(_edit[i]);
-    const int y = bot - (int)lroundf((float)k / (LADDER_N - 1) * (bot - top - 4)) - 2;
-    if (_edit[i] == 0.0f) d.drawFrame(cx - 4, y - 2, 9, 5);
-    else d.drawBox(cx - 4, y - 2, 9, 5);
-    d.drawHLine(cx - 2, bot + 1, 5);
   }
-  d.setMaxClipWindow();
+  if (_pidCtx != PIDC_PTS) {   // which slot robot code puts these in
+    d.drawStr(3, LIST_Y + 3 * ROW_H + 9, _pidCtx == PIDC_VEL ? "Slot 0 (velocity)" : "Slot 1 (position)");
+  }
+  const int rows = _pidCtx == PIDC_PTS ? 4 : 2;   // a dotted line between the columns
+  for (int y = LIST_Y + 1; y < LIST_Y + rows * ROW_H - 1; y += 2) d.drawPixel(63, y);
 }
 
 void Tuner::drawBus(U8G2 &d) {

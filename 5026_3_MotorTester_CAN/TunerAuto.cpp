@@ -27,6 +27,7 @@
 
 #include "Tuner.h"
 #include "CanBus.h"
+#include "FrcCan.h"
 #include "TunerUi.h"
 #include <math.h>
 
@@ -77,7 +78,7 @@ void Tuner::autoStartEnds() {
   const PointCfg &q = _pts[_slot];
   float lo = q.pt[0], hi = q.pt[0];
   for (int i = 1; i < q.n; i++) { lo = fminf(lo, q.pt[i]); hi = fmaxf(hi, q.pt[i]); }
-  if (hi - lo < 0.5f) { message("Teach points 0.5r apart", 2500); return; }
+  if (hi - lo < 0.5f / rotR()) { message("Teach points farther apart", 2500); return; }
   _aEnds = true; _aLo = lo; _aHi = hi;
   autoEnter(A_CREEP);
 }
@@ -103,6 +104,7 @@ void Tuner::autoEnter(uint8_t phase) {
     _aRun = 0;
     for (double &s : _aSum) s = 0;
     _aN = 0;
+    _aSsOk = 0;
   }
   if (phase == A_TEST && !autoWriteGains()) message("Gains write failed");
 }
@@ -118,10 +120,10 @@ void Tuner::autoSamples(float volts) {
     const float dt = (_aHist[2].us - _aHist[0].us) / 1e6f;
     if (dt < 0.005f || dt > 0.2f) continue;
     const float a = (_aHist[2].vel - _aHist[0].vel) / dt, v = _aHist[1].vel;
-    if (fabsf(v) < MOVING_RPS) continue;
+    if (fabsf(v) < MOVING_RPS / rotR()) continue;
     const float y = volts - _aKs * sgn(v) - _aKg;
     _aSum[0] += (double)v * v; _aSum[1] += (double)v * a; _aSum[2] += (double)a * a;
-    _aSum[3] += (double)y * v; _aSum[4] += (double)y * a;
+    _aSum[3] += (double)y * v; _aSum[4] += (double)y * a; _aSum[5] += (double)sgn(v) * a;
     _aN++;
   }
 }
@@ -135,6 +137,25 @@ void Tuner::autoFit() {
     const float kv = (float)((yv * aa - ya * va) / det), ka = (float)((ya * vv - yv * va) / det);
     if (ka > 0 && kv > 0) { _aKv = kv; _aKa = ka; }
   }
+  Serial.printf("#at fit n %d vv %.4g va %.4g aa %.4g yv %.4g ya %.4g kS %.3f kV %.4f kA %.5f\n", _aN, vv, va, aa, yv, ya, _aKs, _aKv, _aKa);
+  // Better kV: the slope through the steady runs. Friction once moving is
+  // often far below the breakaway kS the creep found; subtracting the
+  // breakaway from every sample pulls kV low (12 % on the bench). kS stays
+  // the breakaway: it is what starts the motor, and what finishes a move.
+  if (_aSsOk == 7) {
+    float mx = 0, my = 0;
+    for (int i = 0; i < 3; i++) { mx += _aSsX[i] / 3; my += _aSsY[i] / 3; }
+    float sxx = 0, sxy = 0;
+    for (int i = 0; i < 3; i++) { sxx += (_aSsX[i] - mx) * (_aSsX[i] - mx); sxy += (_aSsX[i] - mx) * (_aSsY[i] - my); }
+    if (sxx > 1e-9f && sxy > 0) {
+      const float kv = sxy / sxx, b0 = my - kv * mx;   // b0: friction while moving
+      _aKv = kv;
+      // kA from what the steady line leaves unexplained while speeding up.
+      const double ra = ya + (double)(_aKs - b0) * _aSum[5] - (double)kv * va;
+      _aKa = aa > 0 ? fmaxf((float)(ra / aa), 0.0f) : 0.0f;
+      Serial.printf("#at line kV %.4f b0 %.3f kA %.5f\n", kv, b0, _aKa);
+    }
+  }
   _aKpV = 2.0f * _aKv;
   if (_aKa > 1e-5f) {
     const float w = fminf(_aKv / _aKa, W_MAX);
@@ -144,8 +165,9 @@ void Tuner::autoFit() {
     _aKpP = 10.0f * _aKv;
     _aKdP = 0.0f;
   }
-  _aKpV = fminf(fmaxf(_aKpV, 0.001f), 10.0f);
-  _aKpP = fminf(fmaxf(_aKpP, 0.01f), 100.0f);
+  const float R = rotR();                         // limits in motor-turn terms
+  _aKpV = fminf(fmaxf(_aKpV, 0.001f * R), 10.0f * R);
+  _aKpP = fminf(fmaxf(_aKpP, 0.01f * R), 100.0f * R);
 }
 
 // Model gains onto the motor (slot 0 velocity, slot 1 position). The Tuner's
@@ -171,6 +193,7 @@ void Tuner::stepAuto(const JoyDirs &d) {
   const float pos = Can::slotPosition(_slot), vel = Can::slotVelocity(_slot);
   const MotorSetup &ms = _setup[_slot];
   const float lim = ms.dev >= 0 ? fminf(ms.limitV, 12.0f) : 5.0f;
+  const float R = rotR();                           // thresholds below are in motor turns
   const float range = _aHi - _aLo, mid = (_aLo + _aHi) / 2, guard = 0.1f * range;
   const bool hold = !_j.buttonHeld() && _j.neutralSeen() && d.up && !d.leftEdge && !d.rightEdge;
   // Stop early enough to brake inside the ends: guard plus ~80 ms of travel.
@@ -221,7 +244,7 @@ void Tuner::stepAuto(const JoyDirs &d) {
       _aV = fminf(CREEP_V_PER_S * t, lim);
       _running = true; _gCmd = _aDir * _aV;
       if (atEnd(_aDir)) { _gCmd = 0; message("Reached an end", 2000); _aSub = S_REST; _aT0 = now; return; }
-      if (fabsf(pos - _aP0) > 0.01f || fabsf(vel) > 0.05f) {
+      if (fabsf(pos - _aP0) > 0.01f / R || fabsf(vel) > 0.05f / R) {
         (_aDir > 0 ? _aUp : _aDn) = _aV;
         _aSub = S_REST; _aT0 = now;
       } else if (t > lim / CREEP_V_PER_S + 1.0f) {
@@ -230,7 +253,7 @@ void Tuner::stepAuto(const JoyDirs &d) {
       }
     } else if (_aSub == S_REST) {
       _running = true; _gCmd = 0;
-      if (now - _aT0 > 500 && fabsf(vel) < 0.05f) _aSub = S_IDLE;
+      if (now - _aT0 > 500 && fabsf(vel) < 0.05f / R) _aSub = S_IDLE;
     }
   } else if (_aPhase == A_SPEEDS) {
     if (_aSub == S_IDLE) {
@@ -246,16 +269,26 @@ void Tuner::stepAuto(const JoyDirs &d) {
     if (_aSub == S_DRIVE) {
       _running = true; _gCmd = _aV;
       autoSamples(_aV);
-      bool done = now - _aT0 > RUN_MAX_MS || atEnd(_aDir);
+      bool done = now - _aT0 > RUN_MAX_MS || atEnd(_aDir), steady = false;
       if (now - _aChkMs >= 300) {                  // steady: < 1 % change in 300 ms
-        if (now - _aT0 > 600 && fabsf(vel - _aChkV) < 0.01f * fabsf(vel) + 0.05f) done = true;
+        if (now - _aT0 > 600 && fabsf(vel - _aChkV) < 0.01f * fabsf(vel) + 0.05f / R) done = steady = true;
         _aChkV = vel; _aChkMs = now;
       }
-      if (done) { _aSub = S_REST; _aT0 = now; }
+      if (done) {
+        Kraken::Elec el; const bool eo = Can::slotElec(_slot, el) && el.outMs;
+        if (steady && !atEnd(_aDir)) {           // a point on the steady line: volts = kS + kV v
+          const float vOut = eo ? el.motorV : _aV;  // what the motor really put out (sag, limits)
+          _aSsX[_aRun] = fabsf(vel);
+          _aSsY[_aRun] = _aDir * (vOut - _aKg);
+          _aSsOk |= 1 << _aRun;
+        }
+        Serial.printf("#at run %d cmd %.2f V out %.2f V vel %.2f n %d lim %.2f\n", _aRun, _aV, eo ? el.motorV : -99.0f, vel, _aN, lim);
+        _aSub = S_REST; _aT0 = now;
+      }
     } else if (_aSub == S_REST) {
       _running = true; _gCmd = 0;
       autoSamples(0.0f);
-      if ((now - _aT0 > REST_MIN_MS && fabsf(vel) < MOVING_RPS) || now - _aT0 > REST_MAX_MS) {
+      if ((now - _aT0 > REST_MIN_MS && fabsf(vel) < MOVING_RPS / R) || now - _aT0 > REST_MAX_MS) {
         if (++_aRun >= 3) {
           autoFit();
           if (_aN < 10 || !(_aKv > 0)) { message("Too few samples: redo", 2500); autoEnter(A_SPEEDS); }
@@ -294,7 +327,7 @@ void Tuner::stepAuto(const JoyDirs &d) {
         AutoRun &r = _arun[_slot];
         r.kS = _aKs; r.kV = _aKv; r.kA = _aKa; r.kG = _aKg; r.valid = 1;
         float *g1 = _cfg[_slot].gains[1];
-        g1[0] = _aKpP; g1[1] = 0; g1[2] = _aKdP; g1[3] = _aKs; g1[4] = _aKv;
+        g1[0] = _aKpP; g1[1] = 0; g1[2] = _aKdP; g1[3] = _aKs; g1[4] = _aKv; mvForget();   // new model: old tries don't apply
         markDirty();
         save();
         Can::watchDevice(-1);
@@ -316,7 +349,7 @@ void Tuner::stepAuto(const JoyDirs &d) {
       if (_aCol == 0) {
         float *g0 = _cfg[_slot].gains[0], *g1 = _cfg[_slot].gains[1];
         g0[0] = _aKpV; g0[1] = 0; g0[2] = 0; g0[3] = _aKs; g0[4] = _aKv;
-        g1[0] = _aKpP; g1[1] = 0; g1[2] = _aKdP; g1[3] = _aKs; g1[4] = _aKv;
+        g1[0] = _aKpP; g1[1] = 0; g1[2] = _aKdP; g1[3] = _aKs; g1[4] = _aKv; mvForget();   // new model: old tries don't apply
         bool ok = autoWriteGains();
         if (ok) _gainsDev[_slot][0] = _gainsDev[_slot][1] = (int8_t)dev;
         AutoRun &r = _arun[_slot];

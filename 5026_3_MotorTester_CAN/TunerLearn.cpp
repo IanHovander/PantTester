@@ -120,7 +120,7 @@ void Tuner::learnDrive() {
   if (_lnItem == DUTY)    { Can::setTestControl(_slot, Can::Ctl::Duty, _lnCmd * MAX_DUTY, 0, RUN_REFRESH_MS); return; }
   if (_lnItem == VOLTAGE) { Can::setTestControl(_slot, Can::Ctl::Voltage, _lnCmd * MAX_VOLTS, 0, RUN_REFRESH_MS); return; }
   if (_lnItem == VELOCITY)
-    Can::setTestControl(_slot, Can::Ctl::Velocity, clampf(c.target[VELOCITY], MAX_RPS), 0, RUN_REFRESH_MS);
+    Can::setTestControl(_slot, Can::Ctl::Velocity, clampf(c.target[VELOCITY], MAX_RPS / rotR()), 0, RUN_REFRESH_MS);   // 30 motor turns/s
 }
 
 void Tuner::stepLearn(const JoyDirs &d) {
@@ -216,14 +216,14 @@ void Tuner::drawLearn(U8G2 &d) {
     snprintf(v, sizeof(v), "%.0f%%", push * 100);
     bar(d, 50, "push", push / MAX_DUTY, v);
     snprintf(v, sizeof(v), "%.0f/s", spd);
-    bar(d, 61, "speed", spd / fmaxf(1.1f * _lnSpdRef, 5.0f), v);
+    bar(d, 61, "speed", spd / fmaxf(1.1f * _lnSpdRef, 5.0f / rotR()), v);
   } else if (k.vis == V_BARS) {
     const float spd = _running ? fabsf(Can::slotVelocity(_slot)) : 0.0f;
     // Scales from the free spin 0.5 s in: push = 40% of the bar, speed = 80%,
     // so a grab shows as one bar moving and the other one not.
-    if (_running && !_lnSpdRef && now - _lnT0 > 500 && spd > 0.5f) { _lnPushRef = push; _lnSpdRef = spd; }
+    if (_running && !_lnSpdRef && now - _lnT0 > 500 && spd > 0.5f / rotR()) { _lnPushRef = push; _lnSpdRef = spd; }
     const float pFull = _lnPushRef > 0.01f ? 2.5f * _lnPushRef : fmaxf(2.5f * push, 0.1f);
-    const float sFull = _lnSpdRef > 0.5f ? 1.25f * _lnSpdRef : fmaxf(1.25f * spd, 1.0f);
+    const float sFull = _lnSpdRef > 0.5f / rotR() ? 1.25f * _lnSpdRef : fmaxf(1.25f * spd, 1.0f / rotR());
     snprintf(v, sizeof(v), "%.0f%%", push * 100);
     bar(d, 50, "push", push / pFull, v);
     snprintf(v, sizeof(v), "%.0f/s", spd);
@@ -233,7 +233,7 @@ void Tuner::drawLearn(U8G2 &d) {
     snprintf(v, sizeof(v), "%.0f%%", push * 100);
     bar(d, 50, "push", push / 0.25f, v);
     snprintf(v, sizeof(v), "%.2fr", off);
-    bar(d, 61, "off by", off / 0.5f, v);
+    bar(d, 61, "off by", off * rotR() / 0.5f, v);
   } else if (k.vis == V_TRIP) {
     // A to B and back: speed up, cruise, slow down, pause (2.4 s each way).
     const int x0 = 12, x1 = 116, y = 57;
